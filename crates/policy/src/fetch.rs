@@ -25,16 +25,30 @@ impl Location {
             (None, Some(path)) if !path.is_empty() => Ok(Self::File(path.into())),
             (Some(url), None) if url.starts_with("file://") => {
                 let url = Url::parse(url).map_err(|_| anyhow::anyhow!("bad fixture URL"))?;
-                ensure!(url.host().is_none() && url.query().is_none() && url.fragment().is_none(), "fixture URL must be a local path without query or fragment");
-                Ok(Self::File(url.to_file_path().map_err(|_| anyhow::anyhow!("bad fixture path"))?))
+                ensure!(
+                    url.host().is_none() && url.query().is_none() && url.fragment().is_none(),
+                    "fixture URL must be a local path without query or fragment"
+                );
+                Ok(Self::File(
+                    url.to_file_path()
+                        .map_err(|_| anyhow::anyhow!("bad fixture path"))?,
+                ))
             }
             (Some(url), None) => {
                 let url = https_url(url)?;
                 let (host, _) = url_address(&url)?;
                 if let Ok(ip) = host.parse() {
-                    ensure!(public_ip(ip), "PAC HTTPS destination must be public unicast");
+                    ensure!(
+                        public_ip(ip),
+                        "PAC HTTPS destination must be public unicast"
+                    );
                 } else {
-                    ensure!(host.contains('.') && !host.ends_with(".localhost") && !host.ends_with(".local"), "PAC HTTPS destination must be a public fully qualified name");
+                    ensure!(
+                        host.contains('.')
+                            && !host.ends_with(".localhost")
+                            && !host.ends_with(".local"),
+                        "PAC HTTPS destination must be a public fully qualified name"
+                    );
                 }
                 Ok(Self::Https(url))
             }
@@ -47,10 +61,18 @@ pub(crate) fn read_local(location: &Location) -> Result<String> {
     let Location::File(path) = location else {
         bail!("offline validation cannot fetch an HTTPS PAC source; use Policy::load");
     };
-    ensure!(std::fs::metadata(path).context("stat PAC fixture")?.is_file(), "PAC fixture is not a regular file");
+    ensure!(
+        std::fs::metadata(path)
+            .context("stat PAC fixture")?
+            .is_file(),
+        "PAC fixture is not a regular file"
+    );
     let mut bytes = Vec::new();
-    std::fs::File::open(path).context("open PAC fixture")?.take(MAX_BYTES as u64 + 1)
-        .read_to_end(&mut bytes).context("read PAC fixture")?;
+    std::fs::File::open(path)
+        .context("open PAC fixture")?
+        .take(MAX_BYTES as u64 + 1)
+        .read_to_end(&mut bytes)
+        .context("read PAC fixture")?;
     decode(bytes)
 }
 
@@ -68,14 +90,27 @@ pub(crate) async fn load(location: &Location, listeners: &[SocketAddr]) -> Resul
         match location {
             Location::Https(url) => download(url, listeners).await,
             Location::File(path) => {
-                ensure!(tokio::fs::metadata(path).await.context("stat PAC fixture")?.is_file(), "PAC fixture is not a regular file");
+                ensure!(
+                    tokio::fs::metadata(path)
+                        .await
+                        .context("stat PAC fixture")?
+                        .is_file(),
+                    "PAC fixture is not a regular file"
+                );
                 let mut bytes = Vec::new();
-                tokio::fs::File::open(path).await.context("open PAC fixture")?.take(MAX_BYTES as u64 + 1)
-                    .read_to_end(&mut bytes).await.context("read PAC fixture")?;
+                tokio::fs::File::open(path)
+                    .await
+                    .context("open PAC fixture")?
+                    .take(MAX_BYTES as u64 + 1)
+                    .read_to_end(&mut bytes)
+                    .await
+                    .context("read PAC fixture")?;
                 decode(bytes)
             }
         }
-    }).await.context("PAC source exceeded fetch deadline")?
+    })
+    .await
+    .context("PAC source exceeded fetch deadline")?
 }
 
 async fn download(url: &Url, listeners: &[SocketAddr]) -> Result<String> {
@@ -91,7 +126,10 @@ async fn download(url: &Url, listeners: &[SocketAddr]) -> Result<String> {
         // Pin *only* checked addresses while retaining the original TLS SNI and Host.
         let absolute = format!("{host}.");
         let mut addresses = Vec::new();
-        for address in tokio::net::lookup_host((absolute, port)).await.context("resolve PAC source")? {
+        for address in tokio::net::lookup_host((absolute, port))
+            .await
+            .context("resolve PAC source")?
+        {
             let ip = address.ip().to_canonical();
             ensure!(public_ip(ip), "PAC source resolved to a nonpublic address");
             check_loop(&ip.to_string(), port, listeners)?;
@@ -104,13 +142,38 @@ async fn download(url: &Url, listeners: &[SocketAddr]) -> Result<String> {
         ensure!(!addresses.is_empty(), "PAC source has no addresses");
         builder = builder.resolve_to_addrs(domain, &addresses);
     }
-    let client = builder.build().map_err(|e| e.without_url()).context("create PAC HTTPS client")?;
-    let mut response = client.get(url.clone()).send().await.map_err(|e| e.without_url()).context("fetch PAC via HTTPS")?;
-    ensure!(response.status() == reqwest::StatusCode::OK, "PAC source returned HTTP {}; redirects are disabled", response.status());
-    ensure!(response.content_length().is_none_or(|n| n <= MAX_BYTES as u64), "PAC source exceeds 64 KiB");
+    let client = builder
+        .build()
+        .map_err(|e| e.without_url())
+        .context("create PAC HTTPS client")?;
+    let mut response = client
+        .get(url.clone())
+        .send()
+        .await
+        .map_err(|e| e.without_url())
+        .context("fetch PAC via HTTPS")?;
+    ensure!(
+        response.status() == reqwest::StatusCode::OK,
+        "PAC source returned HTTP {}; redirects are disabled",
+        response.status()
+    );
+    ensure!(
+        response
+            .content_length()
+            .is_none_or(|n| n <= MAX_BYTES as u64),
+        "PAC source exceeds 64 KiB"
+    );
     let mut bytes = Vec::new();
-    while let Some(chunk) = response.chunk().await.map_err(|e| e.without_url()).context("read PAC response")? {
-        ensure!(bytes.len() + chunk.len() <= MAX_BYTES, "PAC source exceeds 64 KiB");
+    while let Some(chunk) = response
+        .chunk()
+        .await
+        .map_err(|e| e.without_url())
+        .context("read PAC response")?
+    {
+        ensure!(
+            bytes.len() + chunk.len() <= MAX_BYTES,
+            "PAC source exceeds 64 KiB"
+        );
         bytes.extend(chunk);
     }
     decode(bytes)
@@ -118,10 +181,19 @@ async fn download(url: &Url, listeners: &[SocketAddr]) -> Result<String> {
 
 fn public_ip(ip: IpAddr) -> bool {
     match ip.to_canonical() {
-        IpAddr::V4(ip) => !matches!(ip.octets(),
-            [0 | 10 | 127 | 224..=255, ..] | [100, 64..=127, ..] | [169, 254, ..] |
-            [172, 16..=31, ..] | [192, 0, 0 | 2, _] | [192, 88, 99, _] |
-            [192, 168, ..] | [198, 18 | 19, ..] | [198, 51, 100, _] | [203, 0, 113, _]),
+        IpAddr::V4(ip) => !matches!(
+            ip.octets(),
+            [0 | 10 | 127 | 224..=255, ..]
+                | [100, 64..=127, ..]
+                | [169, 254, ..]
+                | [172, 16..=31, ..]
+                | [192, 0, 0 | 2, _]
+                | [192, 88, 99, _]
+                | [192, 168, ..]
+                | [198, 18 | 19, ..]
+                | [198, 51, 100, _]
+                | [203, 0, 113, _]
+        ),
         IpAddr::V6(ip) => {
             let [first, second, ..] = ip.segments();
             // Only allocated global-unicast space; exclude common special-purpose,
@@ -140,7 +212,18 @@ mod tests {
 
     #[test]
     fn bootstrap_destination_gate() {
-        for ip in ["127.5.0.1", "169.254.169.254", "10.0.0.1", "192.0.2.1", "::ffff:127.0.0.1", "fc00::1", "::", "2001:db8::1", "3fff:123::1", "64:ff9b::a9fe:a9fe"] {
+        for ip in [
+            "127.5.0.1",
+            "169.254.169.254",
+            "10.0.0.1",
+            "192.0.2.1",
+            "::ffff:127.0.0.1",
+            "fc00::1",
+            "::",
+            "2001:db8::1",
+            "3fff:123::1",
+            "64:ff9b::a9fe:a9fe",
+        ] {
             assert!(!public_ip(ip.parse().unwrap()), "{ip}");
         }
         for ip in ["8.8.8.8", "2606:4700:4700::1111"] {

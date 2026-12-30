@@ -3,10 +3,35 @@ use anyhow::Result;
 use tokio::{
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpStream, UdpSocket},
+    time::{Duration, timeout},
 };
 #[tokio::test]
 async fn relay_bound_to_tcp_session() -> Result<()> {
+    timeout(Duration::from_secs(8), exercise(None)).await?
+}
+
+#[tokio::test]
+async fn datagrams_follow_the_socks_parent() -> Result<()> {
+    let (cfg, [port, _, _, _]) = common::profile();
+    let dir = tempfile::tempdir()?;
+    let parent = engine::start(&cfg, dir.path()).await?;
+    timeout(Duration::from_secs(8), exercise(Some(port))).await??;
+    assert!(parent.stats().contains("requests=1 "));
+    parent.stop().await;
+    Ok(())
+}
+
+async fn exercise(parent: Option<u16>) -> Result<()> {
     let (cfg, [s, _, _, _]) = common::profile();
+    let cfg = match parent {
+        Some(port) => {
+            cfg.replace("unknown_ip=\"local\"", "unknown_ip=\"parent\"")
+                + &format!(
+                    "\n[exits.parent]\nkind='socks5'\naddress='127.0.0.1:{port}'\ndns='tcp://192.0.2.53:53'\n"
+                )
+        }
+        None => cfg,
+    };
     let dir = tempfile::tempdir()?;
     let run = engine::start(&cfg, dir.path()).await?;
     let mut control = TcpStream::connect(("127.0.0.1", s)).await?;

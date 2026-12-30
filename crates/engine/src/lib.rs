@@ -1,4 +1,5 @@
 //! Shared RouteProxy listeners. A connection owns one immutable policy generation.
+mod cache;
 mod dns;
 mod egress;
 mod http;
@@ -24,6 +25,7 @@ use tokio::{
 };
 
 const HANDSHAKE: Duration = Duration::from_secs(20);
+const MAX_SESSIONS: usize = 512;
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Auth {
@@ -46,6 +48,7 @@ struct Endpoint {
     config: Option<toml::Value>,
 }
 struct Snapshot {
+    cache:cache::Cache,
     policy: Policy,
     auth: Option<Auth>,
     endpoint: Arc<Endpoint>,
@@ -81,11 +84,9 @@ impl Snapshot {
             auth.is_some() || (l.http.ip().is_loopback() && l.socks5.ip().is_loopback()),
             "nonlocal proxy requires auth"
         );
-        let enabled = peer
-            .as_ref()
-            .and_then(|v| v.get("enabled"))
-            .and_then(|v| v.as_bool())
-            == Some(true);
+        if let Some(enabled) = peer.as_ref().and_then(|v| v.get("enabled")) {
+            ensure!(enabled.is_bool(), "peer.enabled must be a boolean");
+        }
         let endpoint = if let Some(prev) = old {
             let p = &prev.policy.listen;
             ensure!(
@@ -108,10 +109,8 @@ impl Snapshot {
             text: text.into(),
             generation: old.map_or(1, |s| s.generation + 1),
             resolver: dns::system_resolver(),
+            cache:Default::default(),
         });
-        if enabled {
-            snap.peer().await?;
-        }
         Ok(snap)
     }
 }
@@ -165,25 +164,74 @@ pub async fn start(text: &str, data_dir: &Path) -> Result<Running> {
             .await
             .context("bind UDP")?,
     );
+    // Do not expose a peer exit if any local bind failed.
+    if snap
+        .endpoint
+        .config
+        .as_ref()
+        .and_then(|p| p.get("enabled"))
+        .and_then(|v| v.as_bool())
+        == Some(true)
+    {
+        snap.peer().await?;
+    }
     let mut buf = vec![0; 65535];
     let endpoint = snap.endpoint.clone();
     let (current, rx) = watch::channel(snap);
     let (stop, mut done) = oneshot::channel();
     let stats = Arc::new(Stats::default());
     let counters = stats.clone();
+    let refresh_tx=current.clone();
+    let mut refresh_rx=rx.clone();
     let task = tokio::spawn(async move {
         let mut jobs = JoinSet::new();
-        loop {
-            tokio::select! {
-            _=&mut done=>break,
-            Some(result)=jobs.join_next(),if !jobs.is_empty()=>{if !matches!(result,Ok(Ok(()))){counters.errors.fetch_add(1,Relaxed);}},
-            Ok((stream,_))=socks.accept(),if jobs.len()<512=>{counters.requests.fetch_add(1,Relaxed);jobs.spawn(socks::serve(stream,rx.borrow().clone()));}
-            Ok((stream,_))=http.accept(),if jobs.len()<512=>{counters.requests.fetch_add(1,Relaxed);jobs.spawn(http::serve(stream,rx.borrow().clone(),false));}
-            Ok((stream,_))=pac.accept(),if jobs.len()<512=>{counters.requests.fetch_add(1,Relaxed);jobs.spawn(http::serve(stream,rx.borrow().clone(),true));}
-            Ok((stream,_))=dns.accept(),if jobs.len()<512=>{counters.requests.fetch_add(1,Relaxed);jobs.spawn(dns::tcp(stream,rx.borrow().clone()));}
-            Ok((n,src))=udp.recv_from(&mut buf),if jobs.len()<512=>{counters.requests.fetch_add(1,Relaxed);jobs.spawn(dns::udp(udp.clone(),src,rx.borrow().clone(),buf[..n].to_vec()));}
+        let snapshot = || rx.borrow().clone();
+        let refresh=async move {
+            loop {
+                let prev=refresh_rx.borrow_and_update().clone();
+                let Some(delay)=prev.policy.refresh_after() else {if refresh_rx.changed().await.is_err(){break}continue};
+                tokio::select!{ _=refresh_rx.changed()=>continue, _=tokio::time::sleep(delay.max(Duration::from_millis(300)))=>{} }
+                match Snapshot::load(&prev.text,&prev.endpoint.dir,Some(&prev)).await {
+                    Ok(next)=>{refresh_tx.send_if_modified(|now|{if !Arc::ptr_eq(now,&prev){return false}*now=next;true});},
+                    Err(_)=>tokio::time::sleep(Duration::from_secs(1)).await,
+                }
             }
+        };
+        tokio::pin!(refresh);
+        loop {
+            let ready = jobs.len() < MAX_SESSIONS;
+            tokio::select! {
+                _ = &mut done => break,
+                _ = &mut refresh => break,
+                Some(result) = jobs.join_next(), if !jobs.is_empty() => {
+                    if !matches!(result, Ok(Ok(()))) {
+                        counters.errors.fetch_add(1, Relaxed);
+                    }
+                    continue;
+                }
+                Ok((stream, _)) = socks.accept(), if ready => {
+                    jobs.spawn(socks::serve(stream, snapshot()));
+                }
+                Ok((stream, _)) = http.accept(), if ready => {
+                    jobs.spawn(http::serve(stream, snapshot(), false));
+                }
+                Ok((stream, _)) = pac.accept(), if ready => {
+                    jobs.spawn(http::serve(stream, snapshot(), true));
+                }
+                Ok((stream, _)) = dns.accept(), if ready => {
+                    jobs.spawn(dns::tcp(stream, snapshot()));
+                }
+                Ok((n, src)) = udp.recv_from(&mut buf), if ready => {
+                    jobs.spawn(dns::udp(udp.clone(), src, snapshot(), buf[..n].to_vec()));
+                }
+            }
+            counters.requests.fetch_add(1, Relaxed);
         }
+        drop((socks, http, pac, dns));
+        // Give in-flight responses a bounded chance to flush, then cancel
+        // long-lived tunnels before closing their shared peer transport.
+        let drain = async { while jobs.join_next().await.is_some() {} };
+        let _ = tokio::time::timeout(Duration::from_millis(250), drain).await;
         jobs.shutdown().await;
         if let Some(p) = endpoint.peer.get() {
             p.stop().await;

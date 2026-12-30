@@ -14,7 +14,11 @@ async fn main() -> Result<()> {
         tokio::time::sleep(std::time::Duration::from_millis(1100)).await;
     }
     for host in args {
-        let action = if policy.explain(&host).is_ok_and(|d| d.browser_direct) { "origin" } else { "proxy" };
+        let action = if policy.explain(&host).is_ok_and(|d| d.browser_direct) {
+            "origin"
+        } else {
+            "proxy"
+        };
         eprintln!("{host}\t{action}");
     }
     print!("{}", policy.pac());

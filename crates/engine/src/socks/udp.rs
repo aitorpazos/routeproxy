@@ -40,17 +40,31 @@ pub(super) async fn associate(
     let mut flows: HashMap<(String, u16), mpsc::Sender<Vec<u8>>> = HashMap::new();
     loop {
         tokio::select! {
-        _=t.read_u8()=>break,
-        Some(_)=jobs.join_next(),if !jobs.is_empty()=>flows.retain(|_,tx|!tx.is_closed()),
-        packet=socket.recv_from(&mut buf)=>{
-        let(n,src)=packet?;if src.ip()!=peer||(src_port!=0&&src_port!=src.port())||n<7||buf[..3]!=[0,0,0]{continue}
-        let mut body=&buf[3..n];let Ok((h,p))=addr(&mut body).await else{continue};if p==0{continue}
-        src_port=src.port();let key=(h,p);
-        if let Some(tx)=flows.get(&key).filter(|tx|!tx.is_closed()){let _=tx.try_send(body.to_vec());continue}
-        if jobs.len()>=32{continue}
-        let(tx,rx)=mpsc::channel(8);let _=tx.try_send(body.to_vec());flows.insert(key.clone(),tx);
-        jobs.spawn(flow(s.clone(),socket.clone(),src,key,rx));
-        }
+            _ = t.read_u8() => break,
+            Some(_) = jobs.join_next(), if !jobs.is_empty() => {
+                flows.retain(|_, tx| !tx.is_closed());
+            }
+            packet = socket.recv_from(&mut buf) => {
+                let (n, src) = packet?;
+                if src.ip() != peer || (src_port != 0 && src_port != src.port())
+                    || n < 7 || buf[..3] != [0, 0, 0] {
+                    continue;
+                }
+                let mut body = &buf[3..n];
+                let Ok((h, p)) = addr(&mut body).await else { continue };
+                if p == 0 { continue }
+                src_port = src.port();
+                let key = (h, p);
+                if let Some(tx) = flows.get(&key).filter(|tx| !tx.is_closed()) {
+                    let _ = tx.try_send(body.to_vec());
+                    continue;
+                }
+                if jobs.len() >= 32 { continue }
+                let (tx, rx) = mpsc::channel(8);
+                let _ = tx.try_send(body.to_vec());
+                flows.insert(key.clone(), tx);
+                jobs.spawn(flow(s.clone(), socket.clone(), src, key, rx));
+            }
         }
     }
     jobs.shutdown().await;
@@ -134,12 +148,30 @@ async fn flow(
     let mut buf = vec![0; 65535];
     loop {
         tokio::select! {
-        _=tokio::time::sleep(Duration::from_secs(60))=>break,
-        _=async{if let Some(t)=&mut control{let _=t.read_u8().await;}else{std::future::pending::<()>().await}}=>break,
-        data=rx.recv()=>{let Some(data)=data else{break};if parent{let mut b=header.clone();b.extend(data);out.send(&b).await?;}else{out.send(&data).await?;}},
-        packet=out.recv(&mut buf)=>{let n=packet?;
-        if parent{if n>=7&&buf[..3]==[0,0,0]&&addr(&mut &buf[3..n]).await.is_ok(){socket.send_to(&buf[..n],src).await?;}}
-        else{let mut b=header.clone();b.extend(&buf[..n]);socket.send_to(&b,src).await?;}}
+            _ = tokio::time::sleep(Duration::from_secs(60)) => break,
+            _ = async { if let Some(t) = &mut control { let _ = t.read_u8().await; } }, if parent => break,
+            data = rx.recv() => {
+                let Some(data) = data else { break };
+                if parent {
+                    let mut b = header.clone();
+                    b.extend(data);
+                    out.send(&b).await?;
+                } else {
+                    out.send(&data).await?;
+                }
+            }
+            packet = out.recv(&mut buf) => {
+                let n = packet?;
+                if parent {
+                    if n >= 7 && buf[..3] == [0, 0, 0] && addr(&mut &buf[3..n]).await.is_ok() {
+                        socket.send_to(&buf[..n], src).await?;
+                    }
+                } else {
+                    let mut b = header.clone();
+                    b.extend(&buf[..n]);
+                    socket.send_to(&b, src).await?;
+                }
+            }
         }
     }
     Ok(())

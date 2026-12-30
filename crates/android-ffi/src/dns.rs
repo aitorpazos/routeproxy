@@ -10,14 +10,14 @@ use hickory_proto::{
     op::{Edns, Message, MessageType, OpCode, Query, ResponseCode},
     rr::{DNSClass, RData, Record, RecordType, rdata::{A, AAAA}},
 };
-use tokio::{io::{AsyncReadExt, AsyncWriteExt}, net::TcpStream, time::timeout};
+use tokio::{io::{AsyncReadExt, AsyncWriteExt}, sync::RwLock, time::timeout};
 
 use crate::mapping::{Mapping, MAX_TTL};
 
 pub type SharedMap = Option<Arc<Mutex<Mapping>>>;
 const UDP_LIMIT: u16 = 1232;
 
-pub async fn resolve(resolver: SocketAddr, packet: &[u8], map: &SharedMap, udp: bool) -> Result<Vec<u8>> {
+pub async fn resolve(resolver: SocketAddr, packet: &[u8], map: &SharedMap, udp: bool, ready: &RwLock<bool>) -> Result<Vec<u8>> {
     let request = Message::from_vec(packet)?;
     ensure!(request.message_type() == MessageType::Query && request.op_code() == OpCode::Query && request.queries().len() == 1,
         "Expected a single DNS question");
@@ -25,7 +25,7 @@ pub async fn resolve(resolver: SocketAddr, packet: &[u8], map: &SharedMap, udp: 
     let result = timeout(Duration::from_secs(12), async {
         // Use the same routed DNS/TCP listener for both TUN transports. No OS resolver,
         // no client-provided resolver IP, and no retry through an unrelated exit.
-        let mut stream = TcpStream::connect(resolver).await?;
+        let mut stream = crate::vpn::connect_listener(resolver, ready).await?;
         stream.write_u16(u16::try_from(packet.len())?).await?;
         stream.write_all(packet).await?;
         let mut reply = vec![0; usize::from(stream.read_u16().await?)];

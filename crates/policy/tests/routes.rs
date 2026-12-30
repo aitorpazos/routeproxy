@@ -50,7 +50,16 @@ fn route_normalized_names_by_first_matching_rule_and_ips_by_cidr() {
     ] {
         assert_eq!(p.route(host).unwrap()[0].name, exit, "{host}");
     }
-    for host in ["1.2.3.4", "::1", "127.1", "127.0.0.1.", "0x7f000001", "name..test", "name.test:80", " host.test"] {
+    for host in [
+        "1.2.3.4",
+        "::1",
+        "127.1",
+        "127.0.0.1.",
+        "0x7f000001",
+        "name..test",
+        "name.test:80",
+        " host.test",
+    ] {
         assert!(p.route(host).is_err(), "{host}");
     }
     assert_eq!(p.listen.http.to_string(), "127.0.0.1:8080");

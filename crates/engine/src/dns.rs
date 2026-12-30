@@ -77,19 +77,32 @@ fn synthetic(q: &Message, code: ResponseCode, tc: bool) -> Result<Vec<u8>> {
         .set_response_code(code)
         .set_truncated(tc)
         .add_query(q.queries()[0].clone());
+    if let Some(edns)=q.extensions() {
+        let mut opt=hickory_proto::op::Edns::new();
+        opt.set_max_payload(edns.max_payload().clamp(512,4096));
+        r.set_edns(opt);
+    }
     Ok(r.to_vec()?)
 }
 pub(crate) async fn answer(s: &Snapshot, b: &[u8], udp: bool) -> Result<Vec<u8>> {
     let q = question(b)?;
     let work = async {
         let host = q.queries()[0].name().to_ascii();
-        let routes = s.policy.route(&host)?;
-        let e = routes.first().context("no resolver")?;
-        exchange(s, e, &q, b).await
+        let routes = s.policy.dns_routes(&host)?;
+        let cacheable=q.extensions().is_none() && q.additionals().is_empty() && b.len()<=512;
+        if cacheable && let Some(wire)=s.cache.get(b,q.id()){return Ok::<_,anyhow::Error>(wire)}
+        let budget=Duration::from_secs(6)/routes.len().max(1) as u32;
+        for e in routes {
+            if let Ok(Ok(wire))=timeout(budget,exchange(s,&e,&q,b)).await {
+                if cacheable{s.cache.save(b,&wire)}
+                return Ok(wire)
+            }
+        }
+        bail!("no resolver reachable")
     };
     match timeout(Duration::from_secs(6), work).await {
         Ok(Ok(wire)) if udp && wire.len() > usize::from(q.max_payload().clamp(512, 4096)) => {
-            synthetic(&q, ResponseCode::NoError, true)
+            synthetic(&q, Message::from_vec(&wire)?.response_code(), true)
         }
         Ok(Ok(wire)) => Ok(wire),
         _ => synthetic(&q, ResponseCode::ServFail, false),

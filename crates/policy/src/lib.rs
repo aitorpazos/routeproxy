@@ -112,7 +112,11 @@ impl Policy {
                 source.expires = expires;
                 Ok::<_, anyhow::Error>(source)
             };
-            sources.push(result.await.with_context(|| format!("PAC source {}", index + 1))?);
+            sources.push(
+                result
+                    .await
+                    .with_context(|| format!("PAC source {}", index + 1))?,
+            );
         }
         compiled.finish(sources)
     }
@@ -122,10 +126,23 @@ impl Policy {
     }
 
     pub fn explain(&self, host: &str) -> Result<Decision> {
-        let host = normalize_host(host)?;
+        self.decide(normalize_host(host)?)
+    }
+    pub fn refresh_after(&self) -> Option<std::time::Duration> {
+        self.sources.iter().filter_map(|s|s.expires.map(|(at,_)|at.saturating_duration_since(Instant::now())/2)).min()
+    }
+    pub fn dns_routes(&self,name:&str)->Result<Vec<Exit>> {
+        if !name.contains('_') {return self.route(name)}
+        let name=name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+        ensure!(name.len()<=253 && name.split('.').all(|label| (1..=63).contains(&label.len()) && label.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'))),"invalid DNS question name");
+        Ok(self.decide(name)?.exits)
+    }
+    fn decide(&self,host:String)->Result<Decision>{
         let ip = host.parse::<IpAddr>().ok();
         ensure!(
-            !ip.is_some_and(|ip| ip.is_unspecified() || ip.is_multicast() || ip == IpAddr::V4(std::net::Ipv4Addr::BROADCAST)),
+            !ip.is_some_and(|ip| ip.is_unspecified()
+                || ip.is_multicast()
+                || ip == IpAddr::V4(std::net::Ipv4Addr::BROADCAST)),
             "route denied: unsafe destination address"
         );
         let decision = |rule: &str, action: &Action| {
@@ -153,7 +170,9 @@ impl Policy {
         }
         for (index, source) in self.sources.iter().enumerate() {
             ensure!(
-                source.expires.is_none_or(|(time, wall)| Instant::now() < time && SystemTime::now() < wall),
+                source
+                    .expires
+                    .is_none_or(|(time, wall)| Instant::now() < time && SystemTime::now() < wall),
                 "route denied: PAC source {} expired",
                 index + 1
             );
@@ -191,27 +210,53 @@ impl Matcher {
 
 /// Canonical destination form. This does not resolve any names.
 pub fn normalize_host(host: &str) -> Result<String> {
-    ensure!(!host.is_empty() && host.len() <= 1024, "invalid host length");
+    ensure!(
+        !host.is_empty() && host.len() <= 1024,
+        "invalid host length"
+    );
     if let Some(inner) = host.strip_prefix('[').and_then(|x| x.strip_suffix(']')) {
-        return Ok(inner.parse::<std::net::Ipv6Addr>().context("invalid IPv6 literal")?
-            .to_canonical().to_string());
+        return Ok(inner
+            .parse::<std::net::Ipv6Addr>()
+            .context("invalid IPv6 literal")?
+            .to_canonical()
+            .to_string());
     }
     if let Ok(ip) = host.parse::<IpAddr>() {
         return Ok(ip.to_canonical().to_string());
     }
-    ensure!(!host.bytes().any(|b| b.is_ascii() && !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))), "invalid host character");
-    let name = host.strip_suffix(['.', '\u{3002}', '\u{ff0e}', '\u{ff61}']).unwrap_or(host);
-    let ascii = idna::domain_to_ascii_strict(name).map_err(|_| anyhow::anyhow!("invalid IDNA host"))?;
-    ensure!(!ascii.is_empty() && ascii.len() <= 253, "invalid DNS name length");
+    ensure!(
+        !host
+            .bytes()
+            .any(|b| b.is_ascii() && !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))),
+        "invalid host character"
+    );
+    let name = host
+        .strip_suffix(['.', '\u{3002}', '\u{ff0e}', '\u{ff61}'])
+        .unwrap_or(host);
+    let ascii =
+        idna::domain_to_ascii_strict(name).map_err(|_| anyhow::anyhow!("invalid IDNA host"))?;
+    ensure!(
+        !ascii.is_empty() && ascii.len() <= 253,
+        "invalid DNS name length"
+    );
     for label in ascii.split('.') {
         ensure!(
-            !label.is_empty() && label.len() <= 63 && !label.starts_with('-') && !label.ends_with('-')
-                && label.bytes().all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label
+                    .bytes()
+                    .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-'),
             "invalid DNS label"
         );
     }
     let tail = ascii.rsplit('.').next().unwrap_or_default();
-    if tail.bytes().all(|b| b.is_ascii_digit()) || tail.strip_prefix("0x").is_some_and(|x| x.bytes().all(|b| b.is_ascii_hexdigit())) {
+    if tail.bytes().all(|b| b.is_ascii_digit())
+        || tail
+            .strip_prefix("0x")
+            .is_some_and(|x| x.bytes().all(|b| b.is_ascii_hexdigit()))
+    {
         bail!("ambiguous address literal");
     }
     Ok(ascii)

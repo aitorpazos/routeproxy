@@ -26,3 +26,5 @@ The importer accepts a `function FindProxyForURL(url, host)` with ordered `if`/`
 ## Verification
 
 Run in the sandbox, from the standalone crate: `cargo test --locked`, `cargo clippy --locked --all-targets -- -D warnings`, and `cargo build --locked --example pac_fixture`. With real Chromium and Firefox ESR installed, run `python3 tests/browser.py target/debug/examples/pac_fixture`. The harness serves the generated PAC to both browsers and compares traffic seen at a recording local HTTP proxy and origin with independent expectations and Rust decisions. Representative sanitized feeds, not production PAC scripts, are in `tests/fixtures/`.
+
+For an opt-in live HTTPS check, run `python3 tests/https_smoke.py target/debug/examples/pac_fixture https://httpbin.org` in the sandbox. It tests a synthetic required feed, redirect rejection, the byte cap and denial of a loopback source. It does not send local profiles or imported feed contents to the service.

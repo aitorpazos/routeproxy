@@ -163,11 +163,13 @@ pub extern "system" fn Java_app_routeproxy_Native_networkChanged(env: JNIEnv, _:
             let mut slot = SESSION.lock().await;
             let session = slot.as_mut().ok_or_else(|| anyhow!("No routing session."))?;
             // Reset transports without tearing down TUN (which would return traffic to the OS).
+            if let Some(tun) = &session.tun { tun.set_engine_ready(false).await; }
             if let Some(old) = session.running.take() { old.stop().await; }
             let effective = profile::effective(&session.text, &resolver, session.tun.is_some())?;
             session.running = Some(engine::start(&effective, &session.dir).await
                 .map_err(|_| anyhow!("Network changed; engine could not reconnect. Retry or stop."))?);
             session.resolver = resolver;
+            if let Some(tun) = &session.tun { tun.set_engine_ready(true).await; }
             Ok(String::new())
         })
     })

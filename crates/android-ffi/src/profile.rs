@@ -68,7 +68,7 @@ pub fn effective(text: &str, resolver: &str, vpn: bool) -> Result<String> {
     let Some(exits) = raw.get_mut("exits").and_then(Value::as_table_mut) else { return Ok(text.to_owned()); };
     let addr = resolver.parse::<IpAddr>().ok().filter(|ip| !ip.is_loopback() && !ip.is_unspecified() && !ip.is_multicast()
         && !mapping::synthetic_address(*ip) && !vpn::is_virtual_resolver(*ip));
-    for exit in exits.values_mut() {
+    for (_, exit) in exits.iter_mut() {
         let Some(table) = exit.as_table_mut() else { continue; };
         if table.get("kind").and_then(Value::as_str) != Some("direct") || table.get("dns").and_then(Value::as_str) != Some("system") {
             continue;

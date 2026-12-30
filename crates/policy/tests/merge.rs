@@ -57,15 +57,26 @@ async fn local_rules_first_then_ordered_feeds_and_direct_modes() {
         ("any.test", "web", false),
     ] {
         let d = p.explain(host).unwrap();
-        assert_eq!((d.exits[0].name.as_str(), d.browser_direct), (exit, direct), "{host}");
+        assert_eq!(
+            (d.exits[0].name.as_str(), d.browser_direct),
+            (exit, direct),
+            "{host}"
+        );
     }
     let chain = p.route("office.test").unwrap();
     assert_eq!((&*chain[0].name, &*chain[1].name), ("office", "backup"));
     for (mode, direct) in [("through", false), ("skip", true)] {
-        let profile = profile.replacen("direct = \"continue\"", &format!("direct = \"{mode}\"\ndirect_exit = \"local\""), 1);
+        let profile = profile.replacen(
+            "direct = \"continue\"",
+            &format!("direct = \"{mode}\"\ndirect_exit = \"local\""),
+            1,
+        );
         let policy = Policy::parse(&profile).unwrap();
         let d = policy.explain("docs.test").unwrap();
-        assert_eq!((d.exits[0].name.as_str(), d.browser_direct), ("local", direct));
+        assert_eq!(
+            (d.exits[0].name.as_str(), d.browser_direct),
+            ("local", direct)
+        );
     }
     assert!(p.route("192.0.2.1").is_err());
 }
@@ -89,10 +100,19 @@ fn invalid_or_cross_boundary_feeds_fail_closed() {
 
 #[test]
 fn a_nonportable_earlier_rule_cannot_expose_a_later_skip() {
-    let profile = format!("{BASE}{FEEDS}").replace("exact = \"local.browser-skip.test\"", r"regex = '\blocal\.browser-skip\.test\b'");
-    let error = Policy::parse(&profile).err().expect("unsupported preceding regex");
+    let profile = format!("{BASE}{FEEDS}").replace(
+        "exact = \"local.browser-skip.test\"",
+        r"regex = '\blocal\.browser-skip\.test\b'",
+    );
+    let error = Policy::parse(&profile)
+        .err()
+        .expect("unsupported preceding regex");
     assert!(format!("{error:#}").contains("replace with exact/suffix"));
-    let profile = profile.replacen("[[pac.sources]]", "[pac]\nall_through = true\n[[pac.sources]]", 1);
+    let profile = profile.replacen(
+        "[[pac.sources]]",
+        "[pac]\nall_through = true\n[[pac.sources]]",
+        1,
+    );
     let p = Policy::parse(&profile).unwrap();
     assert_eq!(p.route("local.browser-skip.test").unwrap()[0].name, "local");
     assert!(!p.explain("any.browser-skip.test").unwrap().browser_direct);
@@ -102,28 +122,49 @@ fn a_nonportable_earlier_rule_cannot_expose_a_later_skip() {
 #[test]
 fn trailing_direct_requires_explicit_same_boundary_passthrough() {
     let profile = format!("{BASE}{FEEDS}").replace("office.pac", "fallback.pac");
-    assert!(format!("{:#}", Policy::parse(&profile).err().unwrap()).contains("explicit fallback_direct"));
-    let profile = profile.replacen("direct = \"continue\"", "direct = \"continue\"\nfallback_direct = \"local\"", 1);
+    assert!(
+        format!("{:#}", Policy::parse(&profile).err().unwrap())
+            .contains("explicit fallback_direct")
+    );
+    let profile = profile.replacen(
+        "direct = \"continue\"",
+        "direct = \"continue\"\nfallback_direct = \"local\"",
+        1,
+    );
     let p = Policy::parse(&profile).unwrap();
     let d = p.explain("fallback.test").unwrap();
-    assert_eq!(d.exits.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["office", "local"]);
+    assert_eq!(
+        d.exits.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+        ["office", "local"]
+    );
     assert!(!d.browser_direct);
     assert!(!p.pac().contains("; DIRECT"));
-    let unsafe_profile = profile.replacen("dns_trust = \"public_lab\"", "dns_trust = \"different\"", 1);
+    let unsafe_profile =
+        profile.replacen("dns_trust = \"public_lab\"", "dns_trust = \"different\"", 1);
     assert!(format!("{:#}", Policy::parse(&unsafe_profile).err().unwrap()).contains("DNS trust"));
 }
 
 #[tokio::test]
 async fn expired_last_known_good_cannot_fall_through_but_keeps_local_rules() {
-    let with_ttl = FEEDS.replacen("direct = \"continue\"", "direct = \"continue\"\nmax_age_seconds = 1", 1);
+    let with_ttl = FEEDS.replacen(
+        "direct = \"continue\"",
+        "direct = \"continue\"\nmax_age_seconds = 1",
+        1,
+    );
     let p = Policy::load(&format!("{BASE}{with_ttl}")).await.unwrap();
     let before = p.explain("any.browser-skip.test").unwrap();
     assert!(before.browser_direct);
     assert!(p.pac().contains("getTime() <"));
     let bad_candidate = with_ttl.replace("office.pac", "missing.pac");
-    assert!(Policy::load(&format!("{BASE}{bad_candidate}")).await.is_err());
+    assert!(
+        Policy::load(&format!("{BASE}{bad_candidate}"))
+            .await
+            .is_err()
+    );
     tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
-    assert!(format!("{:#}", p.route("any.browser-skip.test").unwrap_err()).contains("source 1 expired"));
+    assert!(
+        format!("{:#}", p.route("any.browser-skip.test").unwrap_err()).contains("source 1 expired")
+    );
     assert!(p.route("office.test").is_err());
     let local = p.explain("local.browser-skip.test").unwrap();
     assert_eq!(local.exits[0].name, "local");
