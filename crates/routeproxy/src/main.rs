@@ -23,7 +23,21 @@ enum Action {
     /// Show routing decisions without connecting to the target
     Explain { host: String },
     /// Export the generated browser configuration to stdout
-    Pac,
+    Pac {
+        #[arg(value_parser=["export"],default_value="export")]
+        operation: String,
+    },
+    /// Query the running local daemon over DNS/TCP
+    Resolve {
+        host: String,
+        #[arg(default_value = "A")]
+        record: String,
+    },
+    /// Check configured proxy TCP reachability (not exit authorization)
+    Upstreams {
+        #[arg(value_parser=["status"])]
+        operation: String,
+    },
     /// Print this installation's public endpoint ID
     PeerId,
     /// Serve configured listeners; automatically reload changes
@@ -52,10 +66,48 @@ async fn main() -> Result<()> {
             .context("policy validation")?;
         match opt.action {
             Action::Check => println!("policy OK"),
-            Action::Pac => print!("{}", policy.pac()),
+            Action::Pac { .. } => print!("{}", policy.pac()),
             Action::Explain { host } => {
-                for e in policy.route(&host)? {
-                    println!("{} ({})", e.name, e.kind)
+                let d = policy.explain(&host)?;
+                println!(
+                    "host={} rule={} browser={}",
+                    d.host,
+                    d.rule,
+                    if d.browser_direct { "DIRECT" } else { "PROXY" }
+                );
+                for e in d.exits {
+                    println!("{} ({}) dns={}", e.name, e.kind, e.dns);
+                }
+            }
+            Action::Resolve { host, record } => {
+                time::timeout(
+                    Duration::from_secs(12),
+                    resolve(policy.listen.dns, &host, &record),
+                )
+                .await??
+            }
+            Action::Upstreams { .. } => {
+                let c: toml::Value =
+                    toml::from_str(&text).map_err(|_| anyhow::anyhow!("bad profile"))?;
+                for (name, e) in c.get("exits").and_then(|v| v.as_table()).context("exits")? {
+                    let kind = e.get("kind").and_then(|v| v.as_str()).context("kind")?;
+                    let status = if let Some(address) = e.get("address").and_then(|v| v.as_str()) {
+                        if matches!(
+                            time::timeout(
+                                Duration::from_secs(3),
+                                tokio::net::TcpStream::connect(address)
+                            )
+                            .await,
+                            Ok(Ok(_))
+                        ) {
+                            "tcp reachable"
+                        } else {
+                            "tcp unavailable"
+                        }
+                    } else {
+                        "configured, not probed"
+                    };
+                    println!("{name} ({kind}) {status}");
                 }
             }
             _ => unreachable!(),
@@ -105,5 +157,42 @@ async fn main() -> Result<()> {
         }
     }
     running.stop().await;
+    Ok(())
+}
+async fn resolve(addr: std::net::SocketAddr, host: &str, record: &str) -> Result<()> {
+    use hickory_proto::{
+        op::{Message, MessageType, Query, ResponseCode},
+        rr::{Name, RecordType},
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    ensure!(addr.ip().is_loopback(), "DNS server must be local");
+    let mut req = Message::new();
+    req.set_id(1)
+        .set_recursion_desired(true)
+        .add_query(Query::query(
+            Name::from_utf8(host)?,
+            record.to_uppercase().parse::<RecordType>()?,
+        ));
+    let data = req.to_vec()?;
+    let mut stream = tokio::net::TcpStream::connect(addr).await?;
+    stream.write_u16(data.len().try_into()?).await?;
+    stream.write_all(&data).await?;
+    let mut reply = vec![0; stream.read_u16().await? as usize];
+    stream.read_exact(&mut reply).await?;
+    let msg = Message::from_vec(&reply)?;
+    ensure!(
+        msg.id() == req.id()
+            && msg.message_type() == MessageType::Response
+            && msg.queries() == req.queries(),
+        "mismatched reply"
+    );
+    ensure!(
+        msg.response_code() == ResponseCode::NoError,
+        "DNS: {}",
+        msg.response_code()
+    );
+    for answer in msg.answers() {
+        println!("{answer}")
+    }
     Ok(())
 }
