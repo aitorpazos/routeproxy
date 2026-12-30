@@ -43,7 +43,8 @@ impl PacketFd {
         if flags < 0 || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
             return Err(io::Error::last_os_error());
         }
-        Ok(Self(AsyncFd::register(file)?))
+        // SAFETY: File owns the duplicate until AsyncFd drops it. Its descriptor is never replaced or closed independently.
+        Ok(Self(unsafe { AsyncFd::register(file) }?))
     }
 }
 
