@@ -1,0 +1,138 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  workflow_call:
+
+permissions:
+  contents: read
+
+env:
+  RUSTUP_TOOLCHAIN: 1.96.0
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: ${{ matrix.platform }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { system: ubuntu-24.04, platform: linux-x64, target: x86_64-unknown-linux-gnu }
+          - { system: macos-15, platform: macos-arm64, target: aarch64-apple-darwin }
+          - { system: windows-2025, platform: windows-x64, target: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.system }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustc -vV | grep -F 'host: ${{ matrix.target }}'
+      - name: Lint and test the workspace
+        if: runner.os == 'Linux'
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy --locked --workspace --all-targets -- -D warnings
+          cargo test --locked --workspace
+          python3 tests/packaging.py
+      - name: Build native executables and exercise policy
+        run: |
+          packages=(-p routeproxy)
+          suffix=''
+          if [[ $RUNNER_OS == Windows ]]; then
+            packages+=(-p winservice)
+            suffix=.exe
+            cargo test --locked -p winservice --test contract
+          fi
+          cargo build --locked --release "${packages[@]}"
+          bin="target/release/routeproxy$suffix"
+          "$bin" check -c examples/routeproxy.toml
+          "$bin" explain a.printer.test -c examples/routeproxy.toml | grep -F 'browser=DIRECT'
+          "$bin" pac export -c examples/routeproxy.toml | grep -F FindProxyForURL
+      - name: Test live listeners, DNS and paired Iroh processes
+        if: runner.os != 'Windows'
+        run: |
+          for test in commands smoke remote peer_cli; do
+            python3 "tests/$test.py" target/release/routeproxy
+          done
+      - name: Package native binaries
+        run: |
+          mkdir dist
+          case "$RUNNER_OS" in
+            Linux) cp target/release/routeproxy .; tar czf dist/RouteProxy-linux-x64.tar.gz routeproxy examples packaging/systemd README.md ;;
+            macOS) cp target/release/routeproxy .; tar czf dist/RouteProxy-macos-arm64.tar.gz routeproxy examples packaging/launchd README.md ;;
+            Windows)
+              cp target/release/{routeproxy,routeproxy-service}.exe .
+              python -m zipfile -c dist/RouteProxy-windows-x64.zip routeproxy.exe routeproxy-service.exe examples packaging/windows README.md
+              python -m zipfile -t dist/RouteProxy-windows-x64.zip ;;
+          esac
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ matrix.platform }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  android:
+    name: Android ARM64 and x86_64
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Provision Rust, Gradle and the Android toolchain
+        shell: bash
+        run: |
+          echo "JAVA_HOME=$JAVA_HOME_17_X64" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_17_X64/bin" >> "$GITHUB_PATH"
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android,x86_64-linux-android
+          cargo install cargo-ndk --version 3.5.4 --locked
+          cargo fetch --locked
+          sdkmanager --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 'platforms;android-35' 'build-tools;35.0.0' </dev/null
+          cd "$RUNNER_TEMP"
+          curl --retry 3 -fsSL https://downloads.gradle.org/distributions/gradle-8.9-bin.zip -o gradle.zip
+          echo 'd725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab  gradle.zip' | sha256sum -c -
+          unzip -q gradle.zip
+          echo "$RUNNER_TEMP/gradle-8.9/bin" >> "$GITHUB_PATH"
+      - name: Build release APKs and compile instrumentation tests
+        env:
+          ROUTEPROXY_FETCH_GRADLE: '1'
+        run: |
+          bash android/build-apk.sh release
+          gradle --no-daemon -p android :app:assembleDebugAndroidTest
+      - name: Verify native libraries and sign disposable preview builds
+        shell: bash
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          mkdir dist
+          umask 077
+          PREVIEW_PASS="$(openssl rand -hex 32)"
+          export PREVIEW_PASS
+          key="$RUNNER_TEMP/preview.p12"
+          keytool -genkeypair -keystore "$key" -storepass:env PREVIEW_PASS -alias preview -keyalg RSA -keysize 3072 -dname 'CN=RouteProxy Disposable Test Only' -validity 90
+          for abi in universal arm64-v8a x86_64; do
+            src="android/app/build/outputs/apk/release/app-$abi-release-unsigned.apk"
+            dest="dist/RouteProxy-$abi-preview.apk"
+            apksigner sign --ks "$key" --ks-pass env:PREVIEW_PASS --out "$dest" "$src"
+            apksigner verify "$dest"
+            zipalign -c -P 16 4 "$dest"
+          done
+          for abi in arm64-v8a x86_64; do
+            unzip -t dist/RouteProxy-universal-preview.apk "lib/$abi/librouteproxy_android.so"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-android
+          path: dist/*.apk
+          if-no-files-found: error
+          retention-days: 7

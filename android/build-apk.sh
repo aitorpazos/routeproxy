@@ -21,7 +21,9 @@ case "${1:-release}" in
     [[ -n "${ROUTEPROXY_DEBUG_KEYSTORE:-}" && -f "$ROUTEPROXY_DEBUG_KEYSTORE" ]] || {
       printf '%s\n' 'Provide an existing approved debug keystore; this script does not create one.' >&2; exit 1;
     }
-    export ROUTEPROXY_DEBUG_KEYSTORE="$(cd "$(dirname "$ROUTEPROXY_DEBUG_KEYSTORE")" && pwd -P)/$(basename "$ROUTEPROXY_DEBUG_KEYSTORE")"
+    key_dir=$(cd "$(dirname "$ROUTEPROXY_DEBUG_KEYSTORE")" && pwd -P)
+    ROUTEPROXY_DEBUG_KEYSTORE="$key_dir/$(basename "$ROUTEPROXY_DEBUG_KEYSTORE")"
+    export ROUTEPROXY_DEBUG_KEYSTORE
     tasks=(:app:assembleDebug)
     if [[ $1 == test ]]; then tasks+=(:app:connectedDebugAndroidTest); fi ;;
   *) printf '%s\n' 'Usage: bash android/build-apk.sh [release|debug|test]' >&2; exit 2 ;;
@@ -32,4 +34,6 @@ cargo metadata --locked --offline --format-version 1 --filter-platform aarch64-l
 cargo ndk --platform 30 -t arm64-v8a -t x86_64 -o "$root/android/app/build/generated/routeproxy/jniLibs" \
   build --locked --offline --release -p android-ffi
 cd android
-gradle --offline --no-daemon "${tasks[@]}"
+gradle_args=(--offline --no-daemon)
+if [[ ${ROUTEPROXY_FETCH_GRADLE:-0} == 1 ]]; then gradle_args=(--no-daemon); fi
+gradle "${gradle_args[@]}" "${tasks[@]}"
