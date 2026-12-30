@@ -7,6 +7,9 @@ use tokio::{
 const QUERY: &[u8] = b"\x12\x34\x01\0\0\x01\0\0\0\0\0\0\x03git\x04home\x04test\0\0\x10\0\x01";
 #[tokio::test]
 async fn txt_nxdomain_reload_and_fail_closed() -> Result<()> {
+    tokio::time::timeout(std::time::Duration::from_secs(12), split()).await?
+}
+async fn split() -> Result<()> {
     let (cfg, [_, _, d, _]) = common::profile();
     let dir = tempfile::tempdir()?;
     let a = UdpSocket::bind("127.0.0.1:0").await?;

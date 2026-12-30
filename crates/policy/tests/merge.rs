@@ -98,3 +98,34 @@ fn a_nonportable_earlier_rule_cannot_expose_a_later_skip() {
     assert!(!p.explain("any.browser-skip.test").unwrap().browser_direct);
     assert!(!p.pac().contains("DIRECT"));
 }
+
+#[test]
+fn trailing_direct_requires_explicit_same_boundary_passthrough() {
+    let profile = format!("{BASE}{FEEDS}").replace("office.pac", "fallback.pac");
+    assert!(format!("{:#}", Policy::parse(&profile).err().unwrap()).contains("explicit fallback_direct"));
+    let profile = profile.replacen("direct = \"continue\"", "direct = \"continue\"\nfallback_direct = \"local\"", 1);
+    let p = Policy::parse(&profile).unwrap();
+    let d = p.explain("fallback.test").unwrap();
+    assert_eq!(d.exits.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(), ["office", "local"]);
+    assert!(!d.browser_direct);
+    assert!(!p.pac().contains("; DIRECT"));
+    let unsafe_profile = profile.replacen("dns_trust = \"public_lab\"", "dns_trust = \"different\"", 1);
+    assert!(format!("{:#}", Policy::parse(&unsafe_profile).err().unwrap()).contains("DNS trust"));
+}
+
+#[tokio::test]
+async fn expired_last_known_good_cannot_fall_through_but_keeps_local_rules() {
+    let with_ttl = FEEDS.replacen("direct = \"continue\"", "direct = \"continue\"\nmax_age_seconds = 1", 1);
+    let p = Policy::load(&format!("{BASE}{with_ttl}")).await.unwrap();
+    let before = p.explain("any.browser-skip.test").unwrap();
+    assert!(before.browser_direct);
+    assert!(p.pac().contains("getTime() <"));
+    let bad_candidate = with_ttl.replace("office.pac", "missing.pac");
+    assert!(Policy::load(&format!("{BASE}{bad_candidate}")).await.is_err());
+    tokio::time::sleep(std::time::Duration::from_millis(1050)).await;
+    assert!(format!("{:#}", p.route("any.browser-skip.test").unwrap_err()).contains("source 1 expired"));
+    assert!(p.route("office.test").is_err());
+    let local = p.explain("local.browser-skip.test").unwrap();
+    assert_eq!(local.exits[0].name, "local");
+    assert_eq!(local.generation, before.generation);
+}

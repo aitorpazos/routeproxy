@@ -1,0 +1,9 @@
+# Build-only double for the frozen adapter boundary, never shipped.
+[package]
+name = "engine"
+version = "0.0.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+anyhow = "1"

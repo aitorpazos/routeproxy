@@ -1,0 +1,62 @@
+version = 1
+default = "local"
+unknown_ip = "deny"
+
+[listen]
+socks5 = "127.0.0.1:1080"
+http = "127.0.0.1:8080"
+dns = "127.0.0.1:1053"
+pac = "127.0.0.1:8090"
+
+[exits.local]
+kind = "direct"
+pac = "through"
+dns = "system"
+
+[exits.bypass]
+kind = "direct"
+pac = "skip"
+dns = "system"
+
+[exits.office]
+kind = "socks5"
+address = "192.0.2.1:1080"
+dns = "tcp://192.0.2.53:53"
+dns_trust = "lab"
+
+[exits.backup]
+kind = "socks5"
+address = "192.0.2.2:1080"
+dns = "tcp://192.0.2.53:53"
+dns_trust = "lab"
+
+[exits.web]
+kind = "http"
+address = "192.0.2.3:3128"
+dns = "https://resolver.example/dns-query"
+
+[[rules]]
+regex = '(^|\.)guard\.printer\.test$'
+exit = "office"
+
+[[rules]]
+suffix = "printer.test"
+exit = "bypass"
+
+[[rules]]
+exact = "bücher.test"
+exit = "bypass"
+
+[[rules]]
+exact = "local.browser-skip.test"
+exit = "local"
+
+[[pac.sources]]
+path = "tests/fixtures/office.pac"
+direct = "continue"
+map = { "SOCKS5 office.example:1080" = "office", "SOCKS5 backup.example:1080" = "backup" }
+
+[[pac.sources]]
+path = "tests/fixtures/web.pac"
+direct = "skip"
+map = { "PROXY web.example:3128" = "web" }

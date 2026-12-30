@@ -17,10 +17,10 @@ internal object Native {
     external fun validate(text: String): String
     external fun preview(text: String, host: String): String
     external fun peerId(directory: String): String
-    external fun start(text: String, directory: String): String
+    external fun start(text: String, directory: String, resolver: String, vpn: Boolean): String
     external fun attachTun(fd: Int, synthetic: Boolean): String
     external fun reload(text: String): String
-    external fun networkChanged(): String
+    external fun networkChanged(resolver: String): String
     external fun status(): String
     external fun stop(): String
 }

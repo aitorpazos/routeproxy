@@ -8,6 +8,7 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.net.ConnectivityManager
+import android.net.LinkProperties
 import android.net.Network
 import android.os.Handler
 import android.os.Looper
@@ -58,6 +59,7 @@ internal class RoutingSession(
     private val connectivity = service.getSystemService(ConnectivityManager::class.java)
     private var registered = false
     private var latestNetwork: Network? = null
+    private var latestResolver = ""
     private var running = false
     private var reconnecting = false
     private var networkRevision = 0L
@@ -80,10 +82,21 @@ internal class RoutingSession(
         override fun onLost(network: Network) {
             if (!closing && network == latestNetwork) {
                 latestNetwork = null
+                latestResolver = ""
                 networkRevision++
                 // Null tells Android to track the system default, not to bypass TUN.
                 runCatching { reportUnderlying?.invoke(null) }
             }
+        }
+
+        override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+            if (closing || network != latestNetwork) return
+            val resolver = underlyingResolver(properties)
+            if (resolver == latestResolver) return
+            latestResolver = resolver
+            networkRevision++
+            main.removeCallbacks(recover)
+            if (running) main.postDelayed(recover, 800)
         }
     }
     private val recover = Runnable { reconnect() }
@@ -107,6 +120,7 @@ internal class RoutingSession(
             notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Routing session", NotificationManager.IMPORTANCE_LOW))
             service.startForeground(NOTIFICATION, notification("Starting ${mode.label.lowercase()}"))
             latestNetwork = connectivity.activeNetwork
+            latestResolver = underlyingResolver(latestNetwork?.let { connectivity.getLinkProperties(it) })
             connectivity.registerDefaultNetworkCallback(callback, main)
             registered = true
         } catch (_: Exception) {
@@ -114,10 +128,11 @@ internal class RoutingSession(
             return
         }
         val initialRevision = networkRevision
+        val initialResolver = latestResolver
         worker.execute {
             val result = runCatching {
                 Native.initialize(service)
-                Native.requireSuccess(Native.start(request.text, Profile.dataDirectory(service)))
+                Native.requireSuccess(Native.start(request.text, Profile.dataDirectory(service), initialResolver, mode == RoutingMode.VPN))
                 nativeStarted = true
                 if (!canceled && establish != null) {
                     val descriptor = establish.invoke()
@@ -173,10 +188,11 @@ internal class RoutingSession(
         retry = false
         main.removeCallbacks(tick)
         val revision = networkRevision
+        val resolver = latestResolver
         publish("Reconnecting", "Reopening transports on the current network. No policy fallback is enabled.")
         runCatching { reportUnderlying?.invoke(latestNetwork) }
         worker.execute {
-            val result = runCatching { Native.requireSuccess(Native.networkChanged()) }
+            val result = runCatching { Native.requireSuccess(Native.networkChanged(resolver)) }
             main.post {
                 if (closing) return@post
                 reconnecting = false
@@ -237,6 +253,14 @@ internal class RoutingSession(
         }
         worker.shutdown()
     }
+}
+
+private fun underlyingResolver(properties: LinkProperties?): String {
+    // Strict Android Private DNS must not be silently downgraded to ordinary DNS.
+    if (properties == null || properties.privateDnsServerName != null) return ""
+    return properties.dnsServers.firstOrNull {
+        !it.isAnyLocalAddress && !it.isLinkLocalAddress && !it.isLoopbackAddress && !it.isMulticastAddress
+    }?.hostAddress?.takeUnless { '%' in it }.orEmpty()
 }
 
 internal fun safeError(error: Throwable?, fallback: String): String = if (error is NativeFailure) error.message ?: fallback else fallback

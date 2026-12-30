@@ -64,8 +64,9 @@ pub async fn resolve(resolver: SocketAddr, packet: &[u8], map: &SharedMap, udp: 
 }
 
 fn base_response(request: &Message, code: ResponseCode) -> Message {
-    let mut out = Message::error_msg(request.id(), request.op_code(), code);
-    out.add_queries(request.queries().iter().cloned())
+    let mut out = Message::new();
+    out.set_id(request.id()).set_message_type(MessageType::Response).set_op_code(request.op_code())
+        .set_response_code(code).add_query(request.queries()[0].clone())
         .set_recursion_desired(request.recursion_desired()).set_recursion_available(true);
     if let Some(request_edns) = request.extensions() {
         let mut edns = Edns::new();

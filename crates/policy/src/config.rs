@@ -93,12 +93,12 @@ pub(crate) struct Feed {
     pub(crate) map: BTreeMap<String, ApprovedExit>,
     pub(crate) direct_exit: Exit,
     pub(crate) fallback: Option<ApprovedExit>,
-    pub(crate) max_age: Duration,
+    pub(crate) max_age: Option<Duration>,
 }
 
 pub(crate) struct Compiled {
     pub(crate) feeds: Vec<Feed>,
-    listen: Listen,
+    pub(crate) listen: Listen,
     local: Vec<Rule>,
     default: Action,
     unknown_ip: Action,
@@ -131,7 +131,7 @@ pub(crate) fn compile(text: &str) -> Result<Compiled> {
     })?;
     ensure!(profile.version == 1, "unsupported profile version");
     ensure!(profile.exits.len() <= 64 && profile.rules.len() <= 512 && profile.pac.sources.len() <= 16, "profile exceeds policy count limit");
-    let listeners = [profile.listen.socks5, profile.listen.http, profile.listen.dns, profile.listen.pac];
+    let listeners = profile.listen.addresses();
     for (i, listener) in listeners.iter().enumerate() {
         ensure!(listener.port() == 0 || !listeners[..i].iter().any(|other| overlaps(*listener, *other)), "listener addresses overlap");
     }
@@ -145,6 +145,7 @@ pub(crate) fn compile(text: &str) -> Result<Compiled> {
         // These are also displayed in diagnostics; exclude control characters and reserve `deny`.
         ensure!(valid_key(&name) && name != "deny", "invalid or reserved exit name");
         let exit = validate_exit(&name, value, &listeners).with_context(|| format!("exit {name}"))?;
+        ensure!(exit.exit.address.as_deref() != Some(advertised.as_str()), "exit {name} points to the advertised proxy");
         exits.insert(name, exit);
     }
     let action = |name: &str| -> Result<Action> {
@@ -210,7 +211,7 @@ fn overlaps(a: SocketAddr, b: SocketAddr) -> bool {
     a.port() == b.port() && (a.ip().to_canonical() == b.ip().to_canonical() || a.ip().is_unspecified() || b.ip().is_unspecified())
 }
 
-fn check_loop(host: &str, port: u16, listeners: &[SocketAddr]) -> Result<()> {
+pub(crate) fn check_loop(host: &str, port: u16, listeners: &[SocketAddr]) -> Result<()> {
     if let Ok(ip) = host.parse::<IpAddr>() {
         ensure!(!ip.is_unspecified(), "unspecified endpoint address");
         // A wildcard listener includes all local addresses; without enumerating interfaces,
@@ -222,7 +223,7 @@ fn check_loop(host: &str, port: u16, listeners: &[SocketAddr]) -> Result<()> {
     Ok(())
 }
 
-fn validate_exit(name: &str, value: ExitConfig, listeners: &[SocketAddr]) -> Result<ApprovedExit> {
+fn validate_exit(name: &str, mut value: ExitConfig, listeners: &[SocketAddr]) -> Result<ApprovedExit> {
     let skip = value.pac == Some(DirectMode::Skip);
     ensure!(value.pac != Some(DirectMode::Continue), "direct PAC mode must be through or skip");
     if let Some(trust) = &value.dns_trust {
@@ -234,8 +235,9 @@ fn validate_exit(name: &str, value: ExitConfig, listeners: &[SocketAddr]) -> Res
             (None, validate_dns(&value.dns, &["system", "tcp", "udp", "https"], listeners)?)
         }
         "iroh" => {
-            let peer = value.peer_id.as_ref().context("iroh requires peer_id")?;
-            ensure!(peer.len() == 64 && peer.bytes().all(|b| b.is_ascii_hexdigit()), "peer_id must be a 32-byte hexadecimal endpoint ID");
+            let peer = value.peer_id.as_ref().context("iroh requires peer_id")?
+                .parse::<iroh_base::EndpointId>().map_err(|_| anyhow::anyhow!("invalid Iroh endpoint ID"))?;
+            value.peer_id = Some(peer.to_string());
             ensure!(value.address.is_none() && value.pac.is_none() && value.dns == "peer", "iroh requires dns=peer and no address or PAC mode");
             (None, value.dns)
         }
@@ -306,8 +308,8 @@ fn validate_feed(s: SourceConfig, exits: &BTreeMap<String, ApprovedExit>, listen
         check_loop(&host, port, listeners)?;
         ensure!((host, port) != authority(advertised)?, "PAC source points at advertised proxy");
     }
-    let max_age = s.max_age_seconds.unwrap_or(3600);
-    ensure!((1..=86400).contains(&max_age), "PAC source max_age_seconds outside 1..=86400");
+    let max_age = s.max_age_seconds.or(matches!(location, Location::Https(_)).then_some(3600));
+    ensure!(max_age.is_none_or(|n| (1..=86400).contains(&n)), "PAC source max_age_seconds outside 1..=86400");
     ensure!(s.map.len() <= 64, "too many PAC endpoint mappings");
     let advertised = authority(advertised)?;
     let mut map = BTreeMap::new();
@@ -331,5 +333,5 @@ fn validate_feed(s: SourceConfig, exits: &BTreeMap<String, ApprovedExit>, listen
         ensure!(e.exit.kind == "direct" && !e.skip && e.trust.is_some(), "fallback_direct needs a non-skip direct exit with explicit dns_trust");
         Some(e.clone())
     } else { None };
-    Ok(Feed { location, direct: s.direct, map, direct_exit, fallback, max_age: Duration::from_secs(max_age) })
+    Ok(Feed { location, direct: s.direct, map, direct_exit, fallback, max_age: max_age.map(Duration::from_secs) })
 }

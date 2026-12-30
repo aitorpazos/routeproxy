@@ -167,10 +167,12 @@ async fn resolve(addr: std::net::SocketAddr, host: &str, record: &str) -> Result
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
     ensure!(addr.ip().is_loopback(), "DNS server must be local");
     let mut req = Message::new();
+    let mut name = Name::from_utf8(host)?;
+    name.set_fqdn(true);
     req.set_id(1)
         .set_recursion_desired(true)
         .add_query(Query::query(
-            Name::from_utf8(host)?,
+            name,
             record.to_uppercase().parse::<RecordType>()?,
         ));
     let data = req.to_vec()?;

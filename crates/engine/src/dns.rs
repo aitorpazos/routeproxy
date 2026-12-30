@@ -160,7 +160,12 @@ async fn doh(s: &Snapshot, e: &Exit, b: &[u8]) -> Result<Vec<u8>> {
     let host = egress::normalize(authority.host())?;
     let stream = egress::dial(s, e, &host, authority.port_u16().unwrap_or(443), false).await?;
     let roots = RootCertStore::from_iter(webpki_roots::TLS_SERVER_ROOTS.iter().cloned());
-    let config = ClientConfig::builder()
+    // Keep a single explicit provider across the NDK and Iroh builds. Ring
+    // lacks PQ key exchange; do not rely on rustls process-global inference.
+    #[allow(deprecated)]
+    let provider = tokio_rustls::rustls::crypto::ring::default_provider();
+    let config = ClientConfig::builder_with_provider(Arc::new(provider))
+        .with_safe_default_protocol_versions()?
         .with_root_certificates(roots)
         .with_no_client_auth();
     let tls = TlsConnector::from(Arc::new(config))

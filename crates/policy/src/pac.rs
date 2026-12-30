@@ -264,7 +264,9 @@ pub(crate) fn emit(local: &[Rule], sources: &[Source], default: &Action, adverti
     if (!h || h.length > 253 || /[^a-z0-9.\-]/.test(h)) return proxy;
     var labels = h.split(".");
     for (var i = 0; i < labels.length; ++i) {
-        if (!labels[i] || labels[i].length > 63 || labels[i].charAt(0) === "-" || labels[i].slice(-1) === "-") return proxy;
+        var label = labels[i];
+        if (!label || label.length > 63 || label.charAt(0) === "-" || label.slice(-1) === "-") return proxy;
+        if (label.slice(2, 4) === "--" && label.slice(0, 4) !== "xn--") return proxy;
     }
     if (/^(?:[0-9]+|0x[0-9a-f]*)$/.test(labels[labels.length - 1])) return proxy;
     function tail(s, suffix) { return s.length >= suffix.length && s.slice(s.length - suffix.length) === suffix; }
@@ -295,5 +297,53 @@ pub(crate) fn emit(local: &[Rule], sources: &[Source], default: &Action, adverti
         out.push_str("    }\n");
     }
     writeln!(out, "    return {};\n}}", if default.skip { "\"DIRECT\"" } else { "proxy" })?;
+    ensure!(out.len() <= MAX_PROGRAM, "PAC program exceeds size limit; simplify rules or enable all_through");
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn unsupported_javascript_is_not_interpreted() {
+        let feed = Feed {
+            location: crate::fetch::Location::File("unused".into()),
+            direct: DirectMode::Continue,
+            map: Default::default(),
+            direct_exit: crate::Exit { name: "local".into(), kind: "direct".into(), dns: "system".into(), address: None, peer_id: None },
+            fallback: None,
+            max_age: None,
+        };
+        for body in [
+            "if (dnsResolve(host)) return 'DIRECT'; return 'DIRECT';",
+            "if (shExpMatch(url, '*')) return 'DIRECT'; return 'DIRECT';",
+            "if (shExpMatch(host, '[a-z]*')) return 'DIRECT'; return 'DIRECT';",
+            "if (host == 'a' || host == 'b') return 'DIRECT'; return 'DIRECT';",
+            "if (host == 'only.test') return 'DIRECT';",
+            "return 'DIR' + 'ECT';",
+            "return /*\n*/ 'DIRECT';",
+            "return 'DIRECT'; } unexpected(); {",
+        ] {
+            let error = import(&format!("function FindProxyForURL(url, host) {{\n{body}\n}}"), &feed, 0).err().unwrap();
+            assert!(format!("{error:#}").contains("line "), "{body}: {error:#}");
+        }
+    }
+
+    #[test]
+    fn exported_regex_tables_match_rust_without_backtracking() {
+        for pattern in [r"(^|\.)home\.test$", r"a|ab", r"(?i)Host", r"^(a|aa)+z$", r"[[:digit:]]{2}", r"^$", r"^.*$"] {
+            let re = compile_regex(pattern).unwrap();
+            let table = transitions(pattern).unwrap();
+            for h in ["home.test", "x.home.test", "nothome.test", "a", "ab", "zabz", "host.test", "99x", "", "aaaaaaaaaaaaaaaaaz", "aaaaaaaaaaaaaaaaat"] {
+                let mut state = 0;
+                for b in h.bytes() {
+                    state = table[state as usize][1 + ALPHABET.iter().position(|&x| x == b).unwrap()];
+                    if state < 0 { break; }
+                }
+                let result = if state < 0 { state == -2 } else { table[state as usize][0] == 1 };
+                assert_eq!(result, re.is_match(h), "{pattern:?} on {h:?}");
+            }
+        }
+    }
 }

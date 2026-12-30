@@ -63,7 +63,7 @@ class MainActivity : Activity() {
         window.setDecorFitsSystemWindows(false)
         window.statusBarColor = Color.TRANSPARENT
         window.navigationBarColor = Color.TRANSPARENT
-        val scroll = ScrollView(this).apply { isFillViewport = true; setBackgroundColor(background) }
+        val scroll = ScrollView(this).apply { isFillViewport = true; setBackgroundColor(this@MainActivity.background) }
         screen = stack().apply { setPadding(dp(20), dp(18), dp(20), dp(30)); isFocusableInTouchMode = true }
         scroll.addView(screen)
         setContentView(scroll)

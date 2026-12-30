@@ -1,4 +1,4 @@
-use crate::config::{https_url, url_address};
+use crate::config::{check_loop, https_url, url_address};
 use anyhow::{Context, Result, bail, ensure};
 use std::{
     io::Read,
@@ -59,10 +59,14 @@ fn decode(bytes: Vec<u8>) -> Result<String> {
     String::from_utf8(bytes).context("PAC source is not UTF-8")
 }
 
-pub(crate) async fn load(location: &Location, max_age: Duration) -> Result<(String, Expiry)> {
-    let text = tokio::time::timeout(DEADLINE, async {
+pub(crate) fn expiry(max_age: Option<Duration>) -> Expiry {
+    max_age.map(|age| (Instant::now() + age, SystemTime::now() + age))
+}
+
+pub(crate) async fn load(location: &Location, listeners: &[SocketAddr]) -> Result<String> {
+    tokio::time::timeout(DEADLINE, async {
         match location {
-            Location::Https(url) => download(url).await,
+            Location::Https(url) => download(url, listeners).await,
             Location::File(path) => {
                 ensure!(tokio::fs::metadata(path).await.context("stat PAC fixture")?.is_file(), "PAC fixture is not a regular file");
                 let mut bytes = Vec::new();
@@ -71,12 +75,10 @@ pub(crate) async fn load(location: &Location, max_age: Duration) -> Result<(Stri
                 decode(bytes)
             }
         }
-    }).await.context("PAC source exceeded fetch deadline")??;
-    let expiry = matches!(location, Location::Https(_)).then(|| (Instant::now() + max_age, SystemTime::now() + max_age));
-    Ok((text, expiry))
+    }).await.context("PAC source exceeded fetch deadline")?
 }
 
-async fn download(url: &Url) -> Result<String> {
+async fn download(url: &Url, listeners: &[SocketAddr]) -> Result<String> {
     let (host, port) = url_address(url)?;
     let mut builder = reqwest::Client::builder()
         .https_only(true)
@@ -92,6 +94,7 @@ async fn download(url: &Url) -> Result<String> {
         for address in tokio::net::lookup_host((absolute, port)).await.context("resolve PAC source")? {
             let ip = address.ip().to_canonical();
             ensure!(public_ip(ip), "PAC source resolved to a nonpublic address");
+            check_loop(&ip.to_string(), port, listeners)?;
             let address = SocketAddr::new(ip, port);
             if !addresses.contains(&address) {
                 ensure!(addresses.len() < 32, "too many PAC source addresses");

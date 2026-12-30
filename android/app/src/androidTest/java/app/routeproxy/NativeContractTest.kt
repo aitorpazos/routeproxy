@@ -39,7 +39,7 @@ class NativeContractTest {
         assertFalse(identity, identity.startsWith("!"))
         assertEquals(identity, Native.peerId(directory))
         repeat(2) {
-            assertEquals("", Native.start(profile, directory))
+            assertEquals("", Native.start(profile, directory, "", false))
             try {
                 assertTrue(Native.reload("invalid").startsWith("!"))
                 ServerSocket(0, 1, loop).use { server ->

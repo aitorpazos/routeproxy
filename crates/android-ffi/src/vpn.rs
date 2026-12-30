@@ -90,24 +90,34 @@ struct Counters {
     blocked: AtomicU64,
 }
 
+#[derive(PartialEq, Eq)]
+pub struct SocksAuth {
+    pub username: Box<[u8]>,
+    pub password: Box<[u8]>,
+}
+
 pub struct Tunnel {
     task: JoinHandle<()>,
     counters: Arc<Counters>,
     synthetic: bool,
+    auth: Arc<Option<SocksAuth>>,
 }
 
 impl Tunnel {
-    pub fn start(fd: RawFd, socks: SocketAddr, dns: SocketAddr, dir: &Path, synthetic: bool) -> Result<Self> {
+    pub fn start(fd: RawFd, socks: SocketAddr, dns: SocketAddr, dir: &Path, synthetic: bool, auth: Option<SocksAuth>) -> Result<Self> {
         let device = PacketFd::duplicate(fd)?;
         let mut config = IpStackConfig::default();
         config.mtu(MTU as u16)?.packet_information(false).udp_timeout(IO_TIMEOUT);
         let map = synthetic.then(|| Mapping::open(dir)).transpose()?.map(|m| Arc::new(Mutex::new(m)));
         let counters = Arc::new(Counters::default());
-        let task = tokio::spawn(run(IpStack::new(config, device), socks, dns, map, counters.clone()));
-        Ok(Self { task, counters, synthetic })
+        let auth = Arc::new(auth);
+        let task = tokio::spawn(run(IpStack::new(config, device), socks, dns, map, counters.clone(), auth.clone()));
+        Ok(Self { task, counters, synthetic, auth })
     }
 
     pub fn finished(&self) -> bool { self.task.is_finished() }
+
+    pub fn auth_matches(&self, auth: &Option<SocksAuth>) -> bool { self.auth.as_ref() == auth }
 
     pub fn summary(&self) -> String {
         format!("\n\nVPN DNS: {}\nTCP connections: {} · DNS queries: {}\nBlocked flows: {}",
@@ -125,11 +135,15 @@ impl Drop for Tunnel {
     fn drop(&mut self) { self.task.abort(); }
 }
 
-fn virtual_dns(addr: SocketAddr) -> bool {
-    addr.port() == 53 && (addr.ip() == IpAddr::V4(DNS4) || addr.ip() == IpAddr::V6(DNS6))
+pub fn is_virtual_resolver(ip: IpAddr) -> bool {
+    ip == IpAddr::V4(DNS4) || ip == IpAddr::V6(DNS6)
 }
 
-async fn run(mut stack: IpStack, socks: SocketAddr, resolver: SocketAddr, map: dns::SharedMap, counters: Arc<Counters>) {
+fn virtual_dns(addr: SocketAddr) -> bool {
+    addr.port() == 53 && is_virtual_resolver(addr.ip())
+}
+
+async fn run(mut stack: IpStack, socks: SocketAddr, resolver: SocketAddr, map: dns::SharedMap, counters: Arc<Counters>, auth: Arc<Option<SocksAuth>>) {
     let mut flows = JoinSet::new();
     loop {
         let stream = tokio::select! {
@@ -155,8 +169,9 @@ async fn run(mut stack: IpStack, socks: SocketAddr, resolver: SocketAddr, map: d
             }
             IpStackStream::Tcp(mut stream) => {
                 let dest = stream.local_addr();
+                let auth = auth.clone();
                 flows.spawn(async move {
-                    match timeout(CONNECT_TIMEOUT, connect(socks, dest, &map)).await {
+                    match timeout(CONNECT_TIMEOUT, connect(socks, dest, &map, auth.as_ref().as_ref())).await {
                         Ok(Ok(remote)) => {
                             count.tcp.fetch_add(1, Relaxed);
                             let _ = relay(stream, remote).await;
@@ -176,8 +191,8 @@ async fn run(mut stack: IpStack, socks: SocketAddr, resolver: SocketAddr, map: d
     }
 }
 
-async fn connect(socks: SocketAddr, dest: SocketAddr, map: &dns::SharedMap) -> Result<TcpStream> {
-    ensure!(!matches!(dest.port(), 0 | 53 | 853), "DNS must use the virtual resolver");
+async fn connect(socks: SocketAddr, dest: SocketAddr, map: &dns::SharedMap, auth: Option<&SocksAuth>) -> Result<TcpStream> {
+    ensure!(!matches!(dest.port(), 0 | 53 | 853) && !is_virtual_resolver(dest.ip()), "DNS must use the virtual resolver");
     let mut request = vec![5, 1, 0];
     if synthetic_address(dest.ip()) {
         let host = map.as_ref().and_then(|map| map.lock().ok()?.hostname(dest.ip(), Instant::now()))
@@ -192,10 +207,19 @@ async fn connect(socks: SocketAddr, dest: SocketAddr, map: &dns::SharedMap) -> R
     }
     request.extend(dest.port().to_be_bytes());
     let mut upstream = TcpStream::connect(socks).await?;
-    upstream.write_all(&[5, 1, 0]).await?;
+    let expected = if auth.is_some() { 2 } else { 0 };
+    upstream.write_all(&[5, 1, expected]).await?;
     let mut method = [0; 2];
     upstream.read_exact(&mut method).await?;
-    ensure!(method == [5, 0], "SOCKS negotiation rejected");
+    ensure!(method == [5, expected], "SOCKS negotiation rejected");
+    if let Some(auth) = auth {
+        upstream.write_all(&[1, u8::try_from(auth.username.len())?]).await?;
+        upstream.write_all(&auth.username).await?;
+        upstream.write_u8(u8::try_from(auth.password.len())?).await?;
+        upstream.write_all(&auth.password).await?;
+        upstream.read_exact(&mut method).await?;
+        ensure!(method == [1, 0], "SOCKS credentials rejected");
+    }
     upstream.write_all(&request).await?;
     let mut reply = [0; 4];
     upstream.read_exact(&mut reply).await?;

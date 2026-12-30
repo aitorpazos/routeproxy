@@ -20,6 +20,12 @@ pub struct Listen {
     pub pac: SocketAddr,
 }
 
+impl Listen {
+    fn addresses(&self) -> [SocketAddr; 4] {
+        [self.socks5, self.http, self.dns, self.pac]
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Exit {
     pub name: String,
@@ -83,8 +89,12 @@ impl Policy {
         let compiled = config::compile(text)?;
         let mut sources = Vec::new();
         for (index, source) in compiled.feeds.iter().enumerate() {
-            let result = fetch::read_local(&source.location)
-                .and_then(|text| pac::import(&text, source, index));
+            let result = fetch::read_local(&source.location).and_then(|text| {
+                let expires = fetch::expiry(source.max_age);
+                let mut source = pac::import(&text, source, index)?;
+                source.expires = expires;
+                Ok(source)
+            });
             sources.push(result.with_context(|| format!("PAC source {}", index + 1))?);
         }
         compiled.finish(sources)
@@ -96,7 +106,8 @@ impl Policy {
         let mut sources = Vec::new();
         for (index, feed) in compiled.feeds.iter().enumerate() {
             let result = async {
-                let (text, expires) = fetch::load(&feed.location, feed.max_age).await?;
+                let text = fetch::load(&feed.location, &compiled.listen.addresses()).await?;
+                let expires = fetch::expiry(feed.max_age);
                 let mut source = pac::import(&text, feed, index)?;
                 source.expires = expires;
                 Ok::<_, anyhow::Error>(source)
@@ -113,6 +124,10 @@ impl Policy {
     pub fn explain(&self, host: &str) -> Result<Decision> {
         let host = normalize_host(host)?;
         let ip = host.parse::<IpAddr>().ok();
+        ensure!(
+            !ip.is_some_and(|ip| ip.is_unspecified() || ip.is_multicast() || ip == IpAddr::V4(std::net::Ipv4Addr::BROADCAST)),
+            "route denied: unsafe destination address"
+        );
         let decision = |rule: &str, action: &Action| {
             ensure!(!action.exits.is_empty(), "route denied by {rule}");
             Ok(Decision {
