@@ -234,8 +234,9 @@ async fn run(
         let map = map.clone();
         let count = counters.clone();
         let ready = ready.clone();
+        // ipstack presents flows from the app’s perspective: peer_addr is the destination.
         match stream {
-            IpStackStream::Tcp(stream) if virtual_dns(stream.local_addr()) => {
+            IpStackStream::Tcp(stream) if virtual_dns(stream.peer_addr()) => {
                 flows.spawn(async move {
                     if tcp_dns(stream, resolver, map, &count, &ready)
                         .await
@@ -245,7 +246,7 @@ async fn run(
                     }
                 });
             }
-            IpStackStream::Udp(stream) if virtual_dns(stream.local_addr()) => {
+            IpStackStream::Udp(stream) if virtual_dns(stream.peer_addr()) => {
                 flows.spawn(async move {
                     if udp_dns(stream, resolver, map, &count, &ready)
                         .await
@@ -256,7 +257,7 @@ async fn run(
                 });
             }
             IpStackStream::Tcp(mut stream) => {
-                let dest = stream.local_addr();
+                let dest = stream.peer_addr();
                 let auth = auth.clone();
                 flows.spawn(async move {
                     match timeout(
