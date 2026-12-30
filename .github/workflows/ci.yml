@@ -97,7 +97,13 @@ jobs:
           rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target aarch64-linux-android,x86_64-linux-android
           cargo install cargo-ndk --version 3.5.4 --locked
           cargo fetch --locked
-          sdkmanager --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 'platforms;android-35' 'build-tools;35.0.0' </dev/null
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager=$(find "$ANDROID_HOME/cmdline-tools" -type f -path '*/bin/sdkmanager' -executable | sort -V | tail -n 1)
+          fi
+          test -x "$sdkmanager"
+          "$sdkmanager" --sdk_root="$ANDROID_HOME" 'ndk;28.2.13676358' 'platforms;android-35' 'build-tools;35.0.0' </dev/null
+          test -x "$ANDROID_HOME/ndk/28.2.13676358/toolchains/llvm/prebuilt/linux-x86_64/bin/clang"
           cd "$RUNNER_TEMP"
           curl --retry 3 -fsSL https://downloads.gradle.org/distributions/gradle-8.9-bin.zip -o gradle.zip
           echo 'd725d707bfabd4dfdc958c624003b3c80accc03f7037b5122c4b1d0ef15cecab  gradle.zip' | sha256sum -c -
