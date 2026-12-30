@@ -30,16 +30,16 @@ internal object Profile {
 
     private fun file(context: Context) = AtomicFile(File(context.noBackupFilesDir, "profile.toml"))
     fun dataDirectory(context: Context): String = File(context.noBackupFilesDir, "engine").also {
-        check(it.isDirectory || it.mkdirs())
+        check(it.isDirectory || it.mkdirs() || it.isDirectory)
     }.absolutePath
 
-    fun load(context: Context): String = try {
+    @Synchronized fun load(context: Context): String = try {
         file(context).openRead().use { decode(it) }
     } catch (_: FileNotFoundException) {
         DEFAULT
     }
 
-    fun save(context: Context, text: String) {
+    @Synchronized fun save(context: Context, text: String) {
         val bytes = text.toByteArray(Charsets.UTF_8)
         require(bytes.size <= LIMIT)
         val file = file(context)

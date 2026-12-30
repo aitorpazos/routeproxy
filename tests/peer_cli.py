@@ -4,7 +4,9 @@ from pathlib import Path
 binary = os.path.abspath(sys.argv[1])
 class Resolver(socketserver.StreamRequestHandler):
     def handle(self):
-        q = self.rfile.read(int.from_bytes(self.rfile.read(2),'big'))
+        length = self.rfile.read(2)
+        if not length:return  # exit readiness probe
+        q = self.rfile.read(int.from_bytes(length,'big'))
         name=b'\x03git\x04home\x04test\x00'
         assert q[12:12+len(name)]==name,q
         question=q[12:12+len(name)+4]

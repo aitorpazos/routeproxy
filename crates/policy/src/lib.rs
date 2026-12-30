@@ -129,15 +129,30 @@ impl Policy {
         self.decide(normalize_host(host)?)
     }
     pub fn refresh_after(&self) -> Option<std::time::Duration> {
-        self.sources.iter().filter_map(|s|s.expires.map(|(at,_)|at.saturating_duration_since(Instant::now())/2)).min()
+        self.sources
+            .iter()
+            .filter_map(|s| {
+                s.expires
+                    .map(|(at, _)| at.saturating_duration_since(Instant::now()) / 2)
+            })
+            .min()
     }
-    pub fn dns_routes(&self,name:&str)->Result<Vec<Exit>> {
-        if !name.contains('_') {return self.route(name)}
-        let name=name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
-        ensure!(name.len()<=253 && name.split('.').all(|label| (1..=63).contains(&label.len()) && label.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'_'))),"invalid DNS question name");
+    pub fn dns_routes(&self, name: &str) -> Result<Vec<Exit>> {
+        if !name.contains('_') {
+            return self.route(name);
+        }
+        let name = name.strip_suffix('.').unwrap_or(name).to_ascii_lowercase();
+        ensure!(
+            name.len() <= 253
+                && name.split('.').all(|label| (1..=63).contains(&label.len())
+                    && label
+                        .bytes()
+                        .all(|c| c.is_ascii_alphanumeric() || matches!(c, b'-' | b'_'))),
+            "invalid DNS question name"
+        );
         Ok(self.decide(name)?.exits)
     }
-    fn decide(&self,host:String)->Result<Decision>{
+    fn decide(&self, host: String) -> Result<Decision> {
         let ip = host.parse::<IpAddr>().ok();
         ensure!(
             !ip.is_some_and(|ip| ip.is_unspecified()

@@ -48,7 +48,7 @@ struct Endpoint {
     config: Option<toml::Value>,
 }
 struct Snapshot {
-    cache:cache::Cache,
+    cache: cache::Cache,
     policy: Policy,
     auth: Option<Auth>,
     endpoint: Arc<Endpoint>,
@@ -109,7 +109,7 @@ impl Snapshot {
             text: text.into(),
             generation: old.map_or(1, |s| s.generation + 1),
             resolver: dns::system_resolver(),
-            cache:Default::default(),
+            cache: Default::default(),
         });
         Ok(snap)
     }
@@ -181,19 +181,32 @@ pub async fn start(text: &str, data_dir: &Path) -> Result<Running> {
     let (stop, mut done) = oneshot::channel();
     let stats = Arc::new(Stats::default());
     let counters = stats.clone();
-    let refresh_tx=current.clone();
-    let mut refresh_rx=rx.clone();
+    let refresh_tx = current.clone();
+    let mut refresh_rx = rx.clone();
     let task = tokio::spawn(async move {
         let mut jobs = JoinSet::new();
         let snapshot = || rx.borrow().clone();
-        let refresh=async move {
+        let refresh = async move {
             loop {
-                let prev=refresh_rx.borrow_and_update().clone();
-                let Some(delay)=prev.policy.refresh_after() else {if refresh_rx.changed().await.is_err(){break}continue};
-                tokio::select!{ _=refresh_rx.changed()=>continue, _=tokio::time::sleep(delay.max(Duration::from_millis(300)))=>{} }
-                match Snapshot::load(&prev.text,&prev.endpoint.dir,Some(&prev)).await {
-                    Ok(next)=>{refresh_tx.send_if_modified(|now|{if !Arc::ptr_eq(now,&prev){return false}*now=next;true});},
-                    Err(_)=>tokio::time::sleep(Duration::from_secs(1)).await,
+                let prev = refresh_rx.borrow_and_update().clone();
+                let Some(delay) = prev.policy.refresh_after() else {
+                    if refresh_rx.changed().await.is_err() {
+                        break;
+                    }
+                    continue;
+                };
+                tokio::select! { _=refresh_rx.changed()=>continue, _=tokio::time::sleep(delay.max(Duration::from_millis(300)))=>{} }
+                match Snapshot::load(&prev.text, &prev.endpoint.dir, Some(&prev)).await {
+                    Ok(next) => {
+                        refresh_tx.send_if_modified(|now| {
+                            if !Arc::ptr_eq(now, &prev) {
+                                return false;
+                            }
+                            *now = next;
+                            true
+                        });
+                    }
+                    Err(_) => tokio::time::sleep(Duration::from_secs(1)).await,
                 }
             }
         };

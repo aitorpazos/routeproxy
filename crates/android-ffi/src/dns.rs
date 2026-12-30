@@ -105,7 +105,13 @@ fn rewrite(request: &Message, response: &Message, map: &Mutex<Mapping>) -> Resul
     let typ = question.query_type();
     if typ == RecordType::ANY { return Ok(Some(base_response(request, ResponseCode::Refused))); }
     if !matches!(typ, RecordType::A | RecordType::AAAA | RecordType::HTTPS | RecordType::SVCB) { return Ok(None); }
-    let Some(ttl) = positive_ttl(question, response)? else { return Ok(None); };
+    let Some(ttl) = positive_ttl(question, response)? else {
+        // A bare CNAME would prompt the app to resolve a different name under
+        // a different exit. Do not lose the original question's policy.
+        ensure!(response.answers().iter().all(|record| record.name() != question.name()
+            || record.record_type() != RecordType::CNAME), "Unresolved DNS alias");
+        return Ok(None);
+    };
     ensure!(!request.extensions().as_ref().is_some_and(|ext| ext.flags().dnssec_ok), "DNSSEC clients require real answers");
     let mut out = base_response(request, ResponseCode::NoError);
     if matches!(typ, RecordType::HTTPS | RecordType::SVCB) {
@@ -117,7 +123,7 @@ fn rewrite(request: &Message, response: &Message, map: &Mutex<Mapping>) -> Resul
     let host = ascii.trim_end_matches('.').to_ascii_lowercase();
     ensure!(!host.is_empty() && host.len() <= 253 && host.parse::<IpAddr>().is_err()
         && host.split('.').all(|label| !label.is_empty() && label.len() <= 63
-            && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')), "Unsupported DNS hostname");
+            && label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')), "Unsupported DNS hostname");
     let ip = map.lock().map_err(|_| anyhow!("Mapping unavailable"))?.issue(&host, typ == RecordType::AAAA, ttl, Instant::now())?;
     let data = match ip {
         IpAddr::V4(ip) => RData::A(A(ip)),

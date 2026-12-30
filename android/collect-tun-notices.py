@@ -8,7 +8,7 @@ import sys
 
 metadata = json.load(sys.stdin)
 adapters = [p for p in metadata["packages"] if p["name"] == "ipstack" and p["version"] == "1.0.0"]
-if len(adapters) != 1 or not adapters[0]["source"].startswith("registry+"):
+if len(adapters) != 1 or not (adapters[0]["source"] or "").startswith("registry+"):
     raise SystemExit("Expected one registry-pinned ipstack 1.0.0 in the integrated lockfile")
 package = adapters[0]
 license_name = package["license"] or ""

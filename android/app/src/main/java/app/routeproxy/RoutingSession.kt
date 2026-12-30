@@ -55,8 +55,8 @@ internal class RoutingSession(
 ) {
     private val main = Handler(Looper.getMainLooper())
     private val worker = Executors.newSingleThreadExecutor()
-    private val notifications = service.getSystemService(NotificationManager::class.java)
-    private val connectivity = service.getSystemService(ConnectivityManager::class.java)
+    private val notifications = checkNotNull(service.getSystemService(NotificationManager::class.java))
+    private val connectivity = checkNotNull(service.getSystemService(ConnectivityManager::class.java))
     private var registered = false
     private var latestNetwork: Network? = null
     private var latestResolver = ""
@@ -147,7 +147,7 @@ internal class RoutingSession(
                     running = true
                     runCatching { reportUnderlying?.invoke(latestNetwork) }
                     publish("${mode.label} running", it)
-                    notifications.notify(NOTIFICATION, notification("${mode.label} running"))
+                    runCatching { notifications.notify(NOTIFICATION, notification("${mode.label} running")) }
                     if (networkRevision != initialRevision && latestNetwork != null) main.postDelayed(recover, 800)
                     main.postDelayed(tick, 1500)
                 }, onFailure = { finish(safeError(it, "Could not start routing. Check the profile and try again.")) })

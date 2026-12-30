@@ -281,7 +281,7 @@ class MainActivity : Activity() {
             val view = label(id, 17, ink).apply { setPadding(dp(24), dp(12), dp(24), dp(12)); setTextIsSelectable(true) }
             AlertDialog.Builder(this).setTitle("Your public endpoint ID").setView(view)
                 .setPositiveButton("Copy") { _, _ ->
-                    getSystemService(ClipboardManager::class.java).setPrimaryClip(ClipData.newPlainText("RouteProxy public peer ID", id))
+                    getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("RouteProxy public peer ID", id))
                 }.setNegativeButton("Close", null).show()
         }
     }
@@ -290,7 +290,7 @@ class MainActivity : Activity() {
         val content = stack().apply { setPadding(dp(24), dp(8), dp(24), dp(8)) }
         val id = field("Verified public endpoint ID", 64)
         val suffix = field("DNS suffix, e.g. home.test", 253)
-        content.addView(label("The new rule is appended after existing local rules. Earlier rules can take precedence.", 14, muted))
+        content.addView(label("The new rule is appended after existing local rules. Configure a reachable [peer.direct] address or approved relay in the profile; the public ID alone cannot locate a peer.", 14, muted))
         content.addView(id)
         content.addView(suffix)
         val dialog = AlertDialog.Builder(this).setTitle("Pair trusted exit").setView(content)
