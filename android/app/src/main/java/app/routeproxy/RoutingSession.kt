@@ -10,6 +10,8 @@ import android.content.Intent
 import android.net.ConnectivityManager
 import android.net.LinkProperties
 import android.net.Network
+import android.net.NetworkRequest
+import android.net.NetworkCapabilities
 import android.os.Handler
 import android.os.Looper
 import java.util.concurrent.Executors
@@ -70,33 +72,34 @@ internal class RoutingSession(
     // the Rust adapter fails so the OS does not silently remove routing.
     private var tun: android.os.ParcelFileDescriptor? = null
     private var nativeStarted = false
+    private val underlying = linkedMapOf<Network, LinkProperties>()
+    // A VPN can appear as the default during setup. Never feed its virtual DNS
+    // addresses back into the engine or select the VPN as its own upstream.
+    private fun chooseUnderlying() {
+        if (closing) return
+        val preferred = connectivity.activeNetwork
+        val selected = preferred?.takeIf { it in underlying }
+            ?: latestNetwork?.takeIf { it in underlying }
+            ?: underlying.keys.lastOrNull()
+        val resolver = underlyingResolver(underlying[selected])
+        if (selected == latestNetwork && resolver == latestResolver) return
+        latestNetwork = selected
+        latestResolver = resolver
+        networkRevision++
+        main.removeCallbacks(recover)
+        if (running) main.postDelayed(recover, 800)
+    }
     private val callback = object : ConnectivityManager.NetworkCallback() {
-        override fun onAvailable(network: Network) {
-            if (closing || network == latestNetwork) return
-            latestNetwork = network
-            networkRevision++
-            main.removeCallbacks(recover)
-            if (running) main.postDelayed(recover, 800)
-        }
-
         override fun onLost(network: Network) {
-            if (!closing && network == latestNetwork) {
-                latestNetwork = null
-                latestResolver = ""
-                networkRevision++
-                // Null tells Android to track the system default, not to bypass TUN.
-                runCatching { reportUnderlying?.invoke(null) }
-            }
+            underlying.remove(network)
+            chooseUnderlying()
         }
-
         override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
-            if (closing || network != latestNetwork) return
-            val resolver = underlyingResolver(properties)
-            if (resolver == latestResolver) return
-            latestResolver = resolver
-            networkRevision++
-            main.removeCallbacks(recover)
-            if (running) main.postDelayed(recover, 800)
+            underlying[network] = properties
+            chooseUnderlying()
+        }
+        override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
+            if (network in underlying) chooseUnderlying()
         }
     }
     private val recover = Runnable { reconnect() }
@@ -121,7 +124,11 @@ internal class RoutingSession(
             service.startForeground(NOTIFICATION, notification("Starting ${mode.label.lowercase()}"))
             latestNetwork = connectivity.activeNetwork
             latestResolver = underlyingResolver(latestNetwork?.let { connectivity.getLinkProperties(it) })
-            connectivity.registerDefaultNetworkCallback(callback, main)
+            val requestNetwork = NetworkRequest.Builder()
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+                .build()
+            connectivity.registerNetworkCallback(requestNetwork, callback, main)
             registered = true
         } catch (_: Exception) {
             finish("Could not start the foreground service. Open the app and try again.")
