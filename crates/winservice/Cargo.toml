@@ -1,0 +1,20 @@
+[package]
+name = "winservice"
+version = "0.1.0"
+edition = "2024"
+
+[[bin]]
+name = "routeproxy-service"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+tokio = { version = "1", features = ["macros", "sync"] }
+
+[target.'cfg(windows)'.dependencies]
+engine = { path = "../engine" }
+tokio = { version = "1", features = ["fs", "macros", "rt-multi-thread", "time"] }
+windows-service = "=0.8.1"
+
+[dev-dependencies]
+tokio = { version = "1", features = ["macros", "rt", "time"] }

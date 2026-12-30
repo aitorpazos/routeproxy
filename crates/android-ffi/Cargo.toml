@@ -1,0 +1,24 @@
+[package]
+name = "android-ffi"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[lib]
+name = "routeproxy_android"
+crate-type = ["cdylib", "rlib"]
+
+[target.'cfg(target_os = "android")'.dependencies]
+anyhow = "1"
+engine = { path = "../engine" }
+hickory-proto = "=0.25.2"
+ipstack = "=1.0.0"
+jni = "=0.21.1"
+libc = "0.2"
+ndk-context = "=0.1.1"
+policy = { path = "../policy" }
+tokio = { version = "1", features = ["rt-multi-thread", "io-util", "net", "time", "sync", "macros"] }
+toml = "0.8"
+
+[dev-dependencies]
+tempfile = "3"

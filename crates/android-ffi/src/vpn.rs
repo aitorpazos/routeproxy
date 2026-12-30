@@ -1,0 +1,258 @@
+use std::{
+    fs::File,
+    io::{self, Read, Write},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
+    os::fd::{AsRawFd, FromRawFd, RawFd},
+    path::Path,
+    pin::Pin,
+    sync::{Arc, Mutex, atomic::{AtomicU64, Ordering::Relaxed}},
+    task::{Context, Poll, ready},
+    time::{Duration, Instant},
+};
+
+use anyhow::{Result, anyhow, ensure};
+use ipstack::{IpStack, IpStackConfig, IpStackStream};
+use tokio::{
+    io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, ReadBuf, unix::AsyncFd},
+    net::TcpStream,
+    task::{JoinHandle, JoinSet},
+    time::timeout,
+};
+
+use crate::{dns, mapping::{Mapping, synthetic_address}};
+
+const MTU: usize = 1500;
+const MAX_FLOWS: usize = 256;
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(30);
+const IO_TIMEOUT: Duration = Duration::from_secs(20);
+const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
+const DNS4: Ipv4Addr = Ipv4Addr::new(10, 87, 0, 1);
+const DNS6: Ipv6Addr = Ipv6Addr::new(0xfd96, 0x7270, 0x6f75, 0x7464, 0, 0, 0, 1);
+
+struct PacketFd(AsyncFd<File>);
+
+impl PacketFd {
+    fn duplicate(fd: RawFd) -> io::Result<Self> {
+        // SAFETY: fcntl does not take ownership of the borrowed Android descriptor.
+        let copy = unsafe { libc::fcntl(fd, libc::F_DUPFD_CLOEXEC, 0) };
+        if copy < 0 { return Err(io::Error::last_os_error()); }
+        // SAFETY: the successful fcntl returned a new descriptor owned by this scope.
+        let file = unsafe { File::from_raw_fd(copy) };
+        let flags = unsafe { libc::fcntl(file.as_raw_fd(), libc::F_GETFL) };
+        // Android creates a nonblocking fd; set it explicitly before registering with epoll.
+        if flags < 0 || unsafe { libc::fcntl(file.as_raw_fd(), libc::F_SETFL, flags | libc::O_NONBLOCK) } < 0 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(Self(AsyncFd::new(file)?))
+    }
+}
+
+impl AsyncRead for PacketFd {
+    fn poll_read(self: Pin<&mut Self>, cx: &mut Context<'_>, buf: &mut ReadBuf<'_>) -> Poll<io::Result<()>> {
+        loop {
+            let mut ready = ready!(self.0.poll_read_ready(cx))?;
+            if let Ok(result) = ready.try_io(|fd| fd.get_ref().read(buf.initialize_unfilled())) {
+                buf.advance(result?);
+                return Poll::Ready(Ok(()));
+            }
+        }
+    }
+}
+
+impl AsyncWrite for PacketFd {
+    fn poll_write(self: Pin<&mut Self>, cx: &mut Context<'_>, packet: &[u8]) -> Poll<io::Result<usize>> {
+        loop {
+            let mut ready = ready!(self.0.poll_write_ready(cx))?;
+            if let Ok(result) = ready.try_io(|fd| fd.get_ref().write(packet)) {
+                let size = result?;
+                if size != packet.len() {
+                    return Poll::Ready(Err(io::Error::new(io::ErrorKind::WriteZero, "short TUN packet write")));
+                }
+                return Poll::Ready(Ok(size));
+            }
+        }
+    }
+
+    fn poll_flush(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+
+    fn poll_shutdown(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<io::Result<()>> {
+        Poll::Ready(Ok(()))
+    }
+}
+
+#[derive(Default)]
+struct Counters {
+    tcp: AtomicU64,
+    dns: AtomicU64,
+    blocked: AtomicU64,
+}
+
+pub struct Tunnel {
+    task: JoinHandle<()>,
+    counters: Arc<Counters>,
+    synthetic: bool,
+}
+
+impl Tunnel {
+    pub fn start(fd: RawFd, socks: SocketAddr, dns: SocketAddr, dir: &Path, synthetic: bool) -> Result<Self> {
+        let device = PacketFd::duplicate(fd)?;
+        let mut config = IpStackConfig::default();
+        config.mtu(MTU as u16)?.packet_information(false).udp_timeout(IO_TIMEOUT);
+        let map = synthetic.then(|| Mapping::open(dir)).transpose()?.map(|m| Arc::new(Mutex::new(m)));
+        let counters = Arc::new(Counters::default());
+        let task = tokio::spawn(run(IpStack::new(config, device), socks, dns, map, counters.clone()));
+        Ok(Self { task, counters, synthetic })
+    }
+
+    pub fn finished(&self) -> bool { self.task.is_finished() }
+
+    pub fn summary(&self) -> String {
+        format!("\n\nVPN DNS: {}\nTCP connections: {} · DNS queries: {}\nBlocked flows: {}",
+            if self.synthetic { "Virtual addresses" } else { "Real answers" },
+            self.counters.tcp.load(Relaxed), self.counters.dns.load(Relaxed), self.counters.blocked.load(Relaxed))
+    }
+
+    pub async fn stop(mut self) {
+        self.task.abort();
+        let _ = (&mut self.task).await;
+    }
+}
+
+impl Drop for Tunnel {
+    fn drop(&mut self) { self.task.abort(); }
+}
+
+fn virtual_dns(addr: SocketAddr) -> bool {
+    addr.port() == 53 && (addr.ip() == IpAddr::V4(DNS4) || addr.ip() == IpAddr::V6(DNS6))
+}
+
+async fn run(mut stack: IpStack, socks: SocketAddr, resolver: SocketAddr, map: dns::SharedMap, counters: Arc<Counters>) {
+    let mut flows = JoinSet::new();
+    loop {
+        let stream = tokio::select! {
+            result = stack.accept() => match result { Ok(stream) => stream, Err(_) => break },
+            _ = flows.join_next(), if !flows.is_empty() => continue,
+        };
+        if flows.len() >= MAX_FLOWS {
+            counters.blocked.fetch_add(1, Relaxed);
+            continue;
+        }
+        let map = map.clone();
+        let count = counters.clone();
+        match stream {
+            IpStackStream::Tcp(stream) if virtual_dns(stream.local_addr()) => {
+                flows.spawn(async move {
+                    if tcp_dns(stream, resolver, map, &count).await.is_err() { count.blocked.fetch_add(1, Relaxed); }
+                });
+            }
+            IpStackStream::Udp(stream) if virtual_dns(stream.local_addr()) => {
+                flows.spawn(async move {
+                    if udp_dns(stream, resolver, map, &count).await.is_err() { count.blocked.fetch_add(1, Relaxed); }
+                });
+            }
+            IpStackStream::Tcp(mut stream) => {
+                let dest = stream.local_addr();
+                flows.spawn(async move {
+                    match timeout(CONNECT_TIMEOUT, connect(socks, dest, &map)).await {
+                        Ok(Ok(remote)) => {
+                            count.tcp.fetch_add(1, Relaxed);
+                            let _ = relay(stream, remote).await;
+                        }
+                        _ => {
+                            count.blocked.fetch_add(1, Relaxed);
+                            let _ = stream.shutdown().await;
+                        }
+                    }
+                });
+            }
+            _ => {
+                // No UDP direct path. QUIC, external UDP DNS and unsupported transports are dropped.
+                counters.blocked.fetch_add(1, Relaxed);
+            }
+        }
+    }
+}
+
+async fn connect(socks: SocketAddr, dest: SocketAddr, map: &dns::SharedMap) -> Result<TcpStream> {
+    ensure!(!matches!(dest.port(), 0 | 53 | 853), "DNS must use the virtual resolver");
+    let mut request = vec![5, 1, 0];
+    if synthetic_address(dest.ip()) {
+        let host = map.as_ref().and_then(|map| map.lock().ok()?.hostname(dest.ip(), Instant::now()))
+            .ok_or_else(|| anyhow!("Unknown synthetic destination"))?;
+        request.extend([3, u8::try_from(host.len())?]);
+        request.extend(host.as_bytes());
+    } else {
+        match dest.ip() {
+            IpAddr::V4(ip) => { request.push(1); request.extend(ip.octets()); }
+            IpAddr::V6(ip) => { request.push(4); request.extend(ip.octets()); }
+        }
+    }
+    request.extend(dest.port().to_be_bytes());
+    let mut upstream = TcpStream::connect(socks).await?;
+    upstream.write_all(&[5, 1, 0]).await?;
+    let mut method = [0; 2];
+    upstream.read_exact(&mut method).await?;
+    ensure!(method == [5, 0], "SOCKS negotiation rejected");
+    upstream.write_all(&request).await?;
+    let mut reply = [0; 4];
+    upstream.read_exact(&mut reply).await?;
+    ensure!(reply[..3] == [5, 0, 0], "SOCKS CONNECT denied");
+    let addr_len = match reply[3] {
+        1 => 4,
+        4 => 16,
+        3 => usize::from(upstream.read_u8().await?),
+        _ => return Err(anyhow!("Invalid SOCKS address")),
+    };
+    upstream.read_exact(&mut [0; 257][..addr_len + 2]).await?;
+    Ok(upstream)
+}
+
+async fn relay(client: impl AsyncRead + AsyncWrite + Unpin, remote: TcpStream) -> io::Result<()> {
+    let (cr, cw) = tokio::io::split(client);
+    let (rr, rw) = remote.into_split();
+    async fn pump(mut reader: impl AsyncRead + Unpin, mut writer: impl AsyncWrite + Unpin) -> io::Result<()> {
+        let mut buf = [0; 16 * 1024];
+        loop {
+            let n = timeout(TCP_IDLE_TIMEOUT, reader.read(&mut buf)).await??;
+            if n == 0 { return writer.shutdown().await; }
+            timeout(TCP_IDLE_TIMEOUT, writer.write_all(&buf[..n])).await??;
+        }
+    }
+    tokio::try_join!(pump(cr, rw), pump(rr, cw))?;
+    Ok(())
+}
+
+async fn tcp_dns(mut stream: impl AsyncRead + AsyncWrite + Unpin, resolver: SocketAddr, map: dns::SharedMap, count: &Counters) -> Result<()> {
+    loop {
+        let len = match timeout(IO_TIMEOUT, stream.read_u16()).await? {
+            Ok(size) => size,
+            Err(e) if e.kind() == io::ErrorKind::UnexpectedEof => return Ok(()),
+            Err(e) => return Err(e.into()),
+        };
+        let mut packet = vec![0; usize::from(len)];
+        timeout(IO_TIMEOUT, stream.read_exact(&mut packet)).await??;
+        count.dns.fetch_add(1, Relaxed);
+        let reply = dns::resolve(resolver, &packet, &map, false).await?;
+        timeout(IO_TIMEOUT, async {
+            stream.write_u16(u16::try_from(reply.len()).map_err(io::Error::other)?).await?;
+            stream.write_all(&reply).await
+        }).await??;
+    }
+}
+
+async fn udp_dns(mut stream: impl AsyncRead + AsyncWrite + Unpin, resolver: SocketAddr, map: dns::SharedMap, count: &Counters) -> Result<()> {
+    let mut packet = [0; MTU];
+    loop {
+        let n = match timeout(IO_TIMEOUT, stream.read(&mut packet)).await {
+            Ok(Ok(0)) | Err(_) => return Ok(()),
+            Ok(result) => result?,
+        };
+        count.dns.fetch_add(1, Relaxed);
+        if let Ok(reply) = dns::resolve(resolver, &packet[..n], &map, true).await {
+            let n = timeout(IO_TIMEOUT, stream.write(&reply)).await??;
+            ensure!(n == reply.len(), "Short DNS datagram");
+        }
+    }
+}
