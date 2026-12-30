@@ -131,7 +131,8 @@ async fn serve(handle: &ServiceStatusHandle, paths: &Paths, rx: &mut Receiver) -
                 return 5;
             }
         };
-    if set_status(handle, ServiceState::Running, 0, 0).is_ok() {
+    let running_reported = set_status(handle, ServiceState::Running, 0, 0).is_ok();
+    if running_reported {
         stamp(&paths.data_dir, "running").await;
         let mut tick = time::interval_at(time::Instant::now() + CHECK_INTERVAL, CHECK_INTERVAL);
         tick.set_missed_tick_behavior(time::MissedTickBehavior::Skip);
@@ -139,7 +140,7 @@ async fn serve(handle: &ServiceStatusHandle, paths: &Paths, rx: &mut Receiver) -
         loop {
             let force = tokio::select! {
                 biased;
-                control = rx.next() => match control {
+                control = rx.recv() => match control {
                     Control::Stop => break,
                     Control::Reload => true,
                 },
@@ -169,12 +170,22 @@ async fn serve(handle: &ServiceStatusHandle, paths: &Paths, rx: &mut Receiver) -
         }
     }
     let _ = set_status(handle, ServiceState::StopPending, 1, 0);
-    if pending(handle, ServiceState::StopPending, STOP_LIMIT, running.stop())
-        .await
-        .is_some()
+    if pending(
+        handle,
+        ServiceState::StopPending,
+        STOP_LIMIT,
+        running.stop(),
+    )
+    .await
+    .is_some()
     {
-        stamp(&paths.data_dir, "stopped").await;
-        0
+        if running_reported {
+            stamp(&paths.data_dir, "stopped").await;
+            0
+        } else {
+            stamp(&paths.data_dir, "could not report running status").await;
+            1
+        }
     } else {
         stamp(&paths.data_dir, "shutdown timed out").await;
         6

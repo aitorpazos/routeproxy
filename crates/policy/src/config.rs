@@ -136,8 +136,9 @@ pub(crate) fn compile(text: &str) -> Result<Compiled> {
         ensure!(listener.port() == 0 || !listeners[..i].iter().any(|other| overlaps(*listener, *other)), "listener addresses overlap");
     }
     let advertised = profile.pac.advertise.unwrap_or_else(|| profile.listen.http.to_string());
-    let (advertise_host, _) = authority(&advertised).context("invalid PAC advertise address (set [pac] advertise for a wildcard or ephemeral HTTP listener)")?;
+    let (advertise_host, advertise_port) = authority(&advertised).context("invalid PAC advertise address (set [pac] advertise for a wildcard or ephemeral HTTP listener)")?;
     ensure!(!advertise_host.parse::<IpAddr>().is_ok_and(|ip| ip.is_unspecified()), "PAC advertise address cannot be wildcard");
+    let advertised = format_authority(&advertise_host, advertise_port);
 
     let mut exits = BTreeMap::new();
     for (name, value) in profile.exits {
@@ -227,17 +228,16 @@ fn validate_exit(name: &str, value: ExitConfig, listeners: &[SocketAddr]) -> Res
     if let Some(trust) = &value.dns_trust {
         ensure!(valid_key(trust), "invalid DNS trust identifier");
     }
-    let address = match value.kind.as_str() {
+    let (address, dns) = match value.kind.as_str() {
         "direct" => {
             ensure!(value.address.is_none() && value.peer_id.is_none(), "direct exit cannot have address or peer_id");
-            validate_dns(&value.dns, &["system", "tcp", "udp", "https"], listeners)?;
-            None
+            (None, validate_dns(&value.dns, &["system", "tcp", "udp", "https"], listeners)?)
         }
         "iroh" => {
             let peer = value.peer_id.as_ref().context("iroh requires peer_id")?;
             ensure!(peer.len() == 64 && peer.bytes().all(|b| b.is_ascii_hexdigit()), "peer_id must be a 32-byte hexadecimal endpoint ID");
             ensure!(value.address.is_none() && value.pac.is_none() && value.dns == "peer", "iroh requires dns=peer and no address or PAC mode");
-            None
+            (None, value.dns)
         }
         "socks5" | "http" => {
             ensure!(value.peer_id.is_none() && value.pac.is_none(), "proxy cannot have peer_id or PAC mode");
@@ -245,21 +245,20 @@ fn validate_exit(name: &str, value: ExitConfig, listeners: &[SocketAddr]) -> Res
             let (host, port) = authority(addr).context("invalid proxy address")?;
             check_loop(&host, port, listeners)?;
             let allowed = if value.kind == "socks5" { &["tcp", "https"][..] } else { &["https"][..] };
-            validate_dns(&value.dns, allowed, listeners)?;
-            Some(format_authority(&host, port))
+            (Some(format_authority(&host, port)), validate_dns(&value.dns, allowed, listeners)?)
         }
         _ => bail!("unknown exit kind"),
     };
-    Ok(ApprovedExit { exit: Exit { name: name.into(), kind: value.kind, dns: value.dns, address, peer_id: value.peer_id }, trust: value.dns_trust, skip })
+    Ok(ApprovedExit { exit: Exit { name: name.into(), kind: value.kind, dns, address, peer_id: value.peer_id }, trust: value.dns_trust, skip })
 }
 
 fn format_authority(host: &str, port: u16) -> String {
     if host.contains(':') { format!("[{host}]:{port}") } else { format!("{host}:{port}") }
 }
 
-fn validate_dns(dns: &str, allowed: &[&str], listeners: &[SocketAddr]) -> Result<()> {
+fn validate_dns(dns: &str, allowed: &[&str], listeners: &[SocketAddr]) -> Result<String> {
     if dns == "system" && allowed.contains(&"system") {
-        return Ok(());
+        return Ok(dns.to_owned());
     }
     let (scheme, address) = dns.split_once("://").context("DNS mode not supported by this exit kind")?;
     ensure!(allowed.contains(&scheme), "DNS mode not supported by this exit kind");
@@ -267,20 +266,21 @@ fn validate_dns(dns: &str, allowed: &[&str], listeners: &[SocketAddr]) -> Result
         let endpoint = https_url(dns)?;
         let (host, port) = url_address(&endpoint)?;
         check_loop(&host, port, listeners)?;
+        Ok(endpoint.into())
     } else {
         let (host, port) = authority(address).context("invalid DNS server address")?;
         ensure!(host.parse::<IpAddr>().is_ok(), "plain DNS requires a resolver IP");
         check_loop(&host, port, listeners)?;
+        Ok(format!("{scheme}://{}", format_authority(&host, port)))
     }
-    Ok(())
 }
 
 pub(crate) fn https_url(text: &str) -> Result<Url> {
     ensure!(text.starts_with("https://") && text.len() <= 2048 && !text.bytes().any(|b| b.is_ascii_whitespace() || b.is_ascii_control() || b == b'\\'), "invalid HTTPS endpoint");
     let raw = text[8..].split(['/', '?', '#']).next().unwrap_or_default();
-    ensure!(!raw.contains('@'), "credentials are not allowed in HTTPS endpoints");
+    ensure!(!raw.is_empty() && !raw.contains('@'), "HTTPS endpoint needs an authority without credentials");
     let url = Url::parse(text).map_err(|_| anyhow::anyhow!("invalid HTTPS endpoint"))?;
-    ensure!(url.fragment().is_none() && url.host().is_some(), "HTTPS endpoint needs a host and no fragment");
+    ensure!(url.fragment().is_none() && url.host().is_some() && url.username().is_empty() && url.password().is_none(), "HTTPS endpoint needs a host without credentials or fragment");
     Ok(url)
 }
 

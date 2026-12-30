@@ -6,7 +6,9 @@ fn main() -> std::process::ExitCode {
     if scm::dispatch().is_ok() {
         return std::process::ExitCode::SUCCESS;
     } else {
-        eprintln!("RouteProxy service could not connect to Windows SCM; use routeproxy run for interactive use");
+        eprintln!(
+            "RouteProxy service could not connect to Windows SCM; use routeproxy run for interactive use"
+        );
     }
     #[cfg(not(windows))]
     eprintln!("routeproxy-service only runs under Windows SCM");

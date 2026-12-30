@@ -1,5 +1,6 @@
 #![cfg(target_os = "android")]
 
+mod dns;
 mod mapping;
 mod vpn;
 
@@ -150,7 +151,7 @@ pub extern "system" fn Java_app_routeproxy_Native_reload(env: JNIEnv, _: JObject
             let mut slot = SESSION.lock().await;
             let session = slot.as_mut().ok_or_else(|| anyhow!("No routing session."))?;
             ensure!(session.endpoints == endpoints(&policy), "Stop before changing listener addresses.");
-            session.running.as_ref().ok_or_else(|| anyhow!("Engine is offline; stop and restart."))?.reload(&text).await
+            session.running.as_mut().ok_or_else(|| anyhow!("Engine is offline; stop and restart."))?.reload(&text).await
                 .map_err(|_| anyhow!("Reload rejected. The prior policy remains active."))?;
             session.text = text;
             Ok(String::new())

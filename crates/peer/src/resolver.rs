@@ -25,7 +25,8 @@ impl Client {
             return Ok(TcpStream::connect(SocketAddr::new(ip.to_canonical(),port)).await?);
         }
         ensure!(host.bytes().all(|c|c.is_ascii_alphanumeric()||matches!(c,b'-'|b'.'|b'_')),"expected ASCII hostname");
-        let name=Name::from_ascii(host)?;
+        let mut name=Name::from_ascii(host)?;
+        name.set_fqdn(true);
         for ty in [RecordType::A,RecordType::AAAA]{
             let mut query=Message::new();
             query.set_recursion_desired(true).add_query(Query::query(name.clone(),ty));

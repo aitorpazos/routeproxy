@@ -185,8 +185,8 @@ pub fn normalize_host(host: &str) -> Result<String> {
         return Ok(ip.to_canonical().to_string());
     }
     ensure!(!host.bytes().any(|b| b.is_ascii() && !(b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.'))), "invalid host character");
-    let ascii = idna::domain_to_ascii_strict(host).map_err(|_| anyhow::anyhow!("invalid IDNA host"))?;
-    let ascii = ascii.strip_suffix('.').unwrap_or(&ascii);
+    let name = host.strip_suffix(['.', '\u{3002}', '\u{ff0e}', '\u{ff61}']).unwrap_or(host);
+    let ascii = idna::domain_to_ascii_strict(name).map_err(|_| anyhow::anyhow!("invalid IDNA host"))?;
     ensure!(!ascii.is_empty() && ascii.len() <= 253, "invalid DNS name length");
     for label in ascii.split('.') {
         ensure!(
@@ -199,5 +199,5 @@ pub fn normalize_host(host: &str) -> Result<String> {
     if tail.bytes().all(|b| b.is_ascii_digit()) || tail.strip_prefix("0x").is_some_and(|x| x.bytes().all(|b| b.is_ascii_hexdigit())) {
         bail!("ambiguous address literal");
     }
-    Ok(ascii.to_owned())
+    Ok(ascii)
 }

@@ -80,7 +80,7 @@ impl Receiver {
         stopped(&mut self.stop).await;
     }
 
-    pub async fn next(&mut self) -> Control {
+    pub async fn recv(&mut self) -> Control {
         tokio::select! {
             biased;
             _ = stopped(&mut self.stop) => Control::Stop,

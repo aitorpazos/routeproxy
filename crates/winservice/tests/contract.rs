@@ -1,4 +1,5 @@
-use std::{ffi::OsString, path::PathBuf};
+use std::{ffi::OsString, path::PathBuf, time::Duration};
+use tokio::time::timeout;
 use winservice::{Control, Paths, controls};
 
 fn parse(values: &[&str]) -> anyhow::Result<Paths> {
@@ -32,18 +33,30 @@ async fn reloads_coalesce_without_masking_stop() {
     let (tx, mut rx) = controls();
     tx.reload();
     tx.reload();
-    assert_eq!(rx.next().await, Control::Reload);
-    assert!(tokio::time::timeout(std::time::Duration::from_millis(10), rx.next()).await.is_err());
+    assert_eq!(
+        timeout(Duration::from_secs(2), rx.recv()).await.unwrap(),
+        Control::Reload
+    );
+    assert!(timeout(Duration::from_millis(10), rx.recv()).await.is_err());
     tx.reload();
     tx.stop();
-    assert_eq!(rx.next().await, Control::Stop);
+    assert_eq!(
+        timeout(Duration::from_secs(2), rx.recv()).await.unwrap(),
+        Control::Stop
+    );
 }
 
 #[tokio::test]
 async fn stop_wakes_an_idle_service_and_is_idempotent() {
     let (tx, mut rx) = controls();
-    let worker = tokio::spawn(async move { rx.next().await });
+    let worker = tokio::spawn(async move { rx.recv().await });
     tx.stop();
     tx.stop();
-    assert_eq!(worker.await.unwrap(), Control::Stop);
+    assert_eq!(
+        timeout(Duration::from_secs(2), worker)
+            .await
+            .unwrap()
+            .unwrap(),
+        Control::Stop
+    );
 }
