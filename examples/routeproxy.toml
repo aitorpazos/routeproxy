@@ -1,0 +1,27 @@
+version = 1
+default = "local"
+unknown_ip = "deny"
+
+[listen]
+socks5 = "127.0.0.1:1080"
+http = "127.0.0.1:8080"
+dns = "127.0.0.1:1053"
+pac = "127.0.0.1:8090"
+
+[exits.local]
+kind = "direct"
+pac = "through"
+dns = "system"
+
+[exits.bypass]
+kind = "direct"
+pac = "skip"
+dns = "system"
+
+[[rules]]
+suffix = "printer.test"
+exit = "bypass"
+
+[[rules]]
+regex = '(^|\.)internal\.test$'
+exit = "local"
