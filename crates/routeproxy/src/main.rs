@@ -61,9 +61,14 @@ async fn main() -> Result<()> {
         .await
         .context("read profile")?;
     if !matches!(opt.action, Action::Run | Action::Exit) {
-        let policy = if matches!(opt.action,Action::Explain{..}) {
-            policy::Policy::parse(&text).context("offline diagnostics require local PAC snapshots")?
-        }else{policy::Policy::load(&text).await.context("policy validation")?};
+        let policy = if matches!(opt.action, Action::Explain { .. }) {
+            policy::Policy::parse(&text)
+                .context("offline diagnostics require local PAC snapshots")?
+        } else {
+            policy::Policy::load(&text)
+                .await
+                .context("policy validation")?
+        };
         match opt.action {
             Action::Check => println!("policy OK"),
             Action::Pac { .. } => print!("{}", policy.pac()),
