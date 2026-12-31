@@ -2,6 +2,7 @@ use crate::Snapshot;
 use anyhow::{Context, Result, bail, ensure};
 use policy::Exit;
 pub(crate) use policy::normalize_host as normalize;
+use std::net::SocketAddr;
 use tokio::{
     io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt},
     net::TcpStream,
@@ -30,6 +31,9 @@ pub(crate) async fn connect(
     for e in routes {
         let absolute = forward && e.kind == "http";
         let attempt = async {
+            if e.kind == "wireguard" {
+                return s.wg_connect(&e, host, port).await;
+            }
             if e.kind == "direct" {
                 let targets = crate::dns::resolve(s, &e, host, port).await?;
                 return Ok(Box::new(TcpStream::connect(&targets[..]).await?) as Pipe);
@@ -50,6 +54,7 @@ pub(crate) async fn dial(
     absolute: bool,
 ) -> Result<Pipe> {
     match e.kind.as_str() {
+        "wireguard" => s.wg_tcp(e, SocketAddr::new(host.parse()?, port)).await,
         "direct" => Ok(Box::new(TcpStream::connect((host, port)).await?)),
         "iroh" => Ok(Box::new(
             s.peer()

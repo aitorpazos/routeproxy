@@ -4,6 +4,10 @@
 
 This application uses the same Rust engine as the CLI. RouteProxy does not run a separate executable. Android 11 (API 30) or newer; build arm64-v8a and x86_64 APKs and a universal APK containing both libraries. The app does not act as a peer exit.
 
+## WireGuard
+
+Choose **Import WireGuard .conf**, select a single-peer profile, and supply a new exit name plus a domain suffix or destination CIDRs. Validate and add, repeat for each tunnel, then save and start. **Explicit proxy** leaves Android’s VPN slot alone; **Device VPN** uses one slot and can still use multiple WireGuard exits. Prefer virtual DNS for overlapping networks. [Examples, supported fields and key storage](../docs/wireguard.md).
+
 ## Use the app
 
 - **Explicit proxy:** import or edit a TOML profile and start. Configure a client to use the displayed HTTP, PAC or hostname-preserving SOCKS5 address. The DNS listener is separate; a browser proxy does not install system DNS. Other apps are unaffected. `127.0.0.1` and `::1` are same-device, not app-private: untrusted local apps can use unauthenticated listeners, and `[auth]` protects SOCKS/HTTP only, not DNS/PAC. Avoid privileged routes on a shared or untrusted phone.

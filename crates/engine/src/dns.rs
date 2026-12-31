@@ -92,7 +92,7 @@ pub(crate) async fn answer(s: &Snapshot, b: &[u8], udp: bool) -> Result<Vec<u8>>
         // A snapshot pins a single exit and resolver for each deterministic
         // question. Never cache across fallback choices or mask peer loss.
         let cacheable = routes.len() == 1
-            && routes[0].kind != "iroh"
+            && !matches!(routes[0].kind.as_str(), "iroh" | "wireguard")
             && q.extensions().is_none()
             && q.additionals().is_empty()
             && b.len() <= 512;
@@ -150,7 +150,16 @@ async fn exchange(s: &Snapshot, e: &Exit, q: &Message, b: &[u8]) -> Result<Vec<u
             bail!("resolver unavailable")
         };
         ensure!(server != s.policy.listen.dns, "DNS recursion");
-        if udp {
+        if udp && e.kind == "wireguard" {
+            let sock = s.wg_udp(e, server).await?;
+            sock.send(b).await?;
+            let mut wire = vec![0; 65535];
+            let n = sock.recv(&mut wire).await?;
+            wire.truncate(n);
+            if !validate(q, &wire)?.truncated() {
+                return Ok(wire);
+            }
+        } else if udp {
             ensure!(e.kind == "direct", "UDP requires direct exit");
             let sock = UdpSocket::bind(if server.is_ipv4() {
                 "0.0.0.0:0"
@@ -242,6 +251,15 @@ pub(crate) async fn resolve(s: &Snapshot, e: &Exit, h: &str, p: u16) -> Result<V
     let mut addresses = Vec::new();
     let name = Name::from_ascii(format!("{h}."))?;
     for ty in [RecordType::A, RecordType::AAAA] {
+        if e.kind == "wireguard"
+            && !s
+                .wg_config(e)?
+                .addresses
+                .iter()
+                .any(|ip| ip.is_ipv4() == (ty == RecordType::A))
+        {
+            continue;
+        }
         let mut q = Message::new();
         q.set_recursion_desired(true)
             .add_query(Query::query(name.clone(), ty));

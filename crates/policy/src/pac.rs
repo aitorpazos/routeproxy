@@ -291,6 +291,9 @@ fn alternatives(value: &str, feed: &Feed) -> Result<(Action, bool)> {
 }
 
 fn same_dns_boundary(a: &ApprovedExit, b: &ApprovedExit) -> bool {
+    if a.exit.kind == "wireguard" || b.exit.kind == "wireguard" {
+        return a.exit.name == b.exit.name && a.exit.kind == b.exit.kind;
+    }
     if a.exit.kind == "iroh" || b.exit.kind == "iroh" {
         return a.exit.kind == b.exit.kind && a.exit.peer_id == b.exit.peer_id;
     }

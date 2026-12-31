@@ -48,6 +48,7 @@ class MainActivity : Activity() {
     private lateinit var dnsModes: RadioGroup
     private lateinit var modeDetail: TextView
     private lateinit var editor: EditText
+    private lateinit var wireGuardMessage: TextView
     private lateinit var host: EditText
     private lateinit var start: Button
     private lateinit var stop: Button
@@ -58,7 +59,7 @@ class MainActivity : Activity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        // Profile TOML may contain private endpoints. Do not retain it in screenshots,
+        // Profile TOML may contain private endpoints and keys. Do not retain it in screenshots,
         // the Recents preview, saved view state, or an Intent.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
         window.setDecorFitsSystemWindows(false)
@@ -122,7 +123,13 @@ class MainActivity : Activity() {
 
         val config = card("Profile")
         config.addView(label("TOML · validate offline, then save or apply. PAC feeds are loaded at start or apply.", 14, muted))
-        editor = field("Profile TOML", max = 256 * 1024, multi = true).apply {
+        editor = PrivateProfileEditor(this).apply {
+            hint = "Profile TOML"
+            setTextColor(ink)
+            setHintTextColor(muted)
+            textSize = 15f
+            filters = arrayOf(InputFilter.LengthFilter(256 * 1024))
+            gravity = Gravity.TOP or Gravity.START
             minLines = 10
             maxLines = 16
             typeface = Typeface.MONOSPACE
@@ -136,9 +143,15 @@ class MainActivity : Activity() {
         }
         config.addView(editor)
         val configActions = row(config)
-        button(configActions, "Import") { importProfile() }
+        button(configActions, "Import TOML") { openDocument(102) }
         button(configActions, "Validate") { inspect(false) }
         button(configActions, "Save") { inspect(true) }
+        wireGuardMessage = label("", 14, primary).apply {
+            accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE
+            visibility = View.GONE
+        }
+        button(config, "Import WireGuard .conf") { openDocument(104, ::wireGuardNote) }
+        config.addView(wireGuardMessage)
         apply = button(config, "Apply to live session") {
             RoutingState.session?.reload(editor.text.toString()) { if (!isDestroyed) note(it) }
         }
@@ -248,12 +261,12 @@ class MainActivity : Activity() {
         renderState(RoutingState.current)
     }
 
-    private fun importProfile() {
+    private fun openDocument(requestCode: Int, failed: (String) -> Unit = ::note) {
         val select = Intent(Intent.ACTION_OPEN_DOCUMENT).setType("*/*").addCategory(Intent.CATEGORY_OPENABLE)
         try {
             @Suppress("DEPRECATION")
-            startActivityForResult(select, 102)
-        } catch (_: Exception) { note("No Android document picker is available.") }
+            startActivityForResult(select, requestCode)
+        } catch (_: Exception) { failed("No Android document picker is available.") }
     }
 
     @Deprecated("Uses Android's built-in Activity result dispatch")
@@ -273,7 +286,72 @@ class MainActivity : Activity() {
                     note("Imported into the editor. Validate and save to keep this profile.")
                 }
             }
+            104 -> if (resultCode == RESULT_OK) data?.data?.let { uri ->
+                val fallback = "Could not read the file. Use a UTF-8 WireGuard .conf up to 256 KiB."
+                backgroundWork(fallback, { WireGuardImport.parse(Profile.import(this, uri)) }, failed = {
+                    wireGuardNote((it as? WireGuardImport.Failure)?.message ?: fallback)
+                }, done = ::mapWireGuardExit)
+            }
         }
+    }
+
+    private fun mapWireGuardExit(exit: WireGuardImport) {
+        wireGuardMessage.visibility = View.GONE
+        val name = field("Exit name, e.g. home", 64)
+        val suffix = field("DNS suffix, e.g. home.test", 255)
+        val cidrs = field("Destination CIDRs, e.g. 10.1.0.0/16", 2048, multi = true).apply { maxLines = 3 }
+        val feedback = label("", 14, primary).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
+        val content = ScrollView(this).apply {
+            addView(stack().apply {
+                setPadding(dp(24), dp(8), dp(24), dp(8))
+                addView(label("Adds a profile exit without switching routing mode or starting a VPN. The first numeric DNS server is used. Enter a DNS suffix, comma-separated IP ranges, or both. New rules go after existing local rules; the first matching rule wins.", 14, muted))
+                addView(name)
+                addView(suffix)
+                addView(cidrs)
+                addView(feedback)
+            })
+        }
+        val dialog = AlertDialog.Builder(this).setTitle("Add WireGuard exit").setView(content)
+            .setNegativeButton("Cancel", null).setPositiveButton("Validate and add", null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        dialog.setOnShowListener {
+            val add = dialog.getButton(AlertDialog.BUTTON_POSITIVE)
+            add.setOnClickListener {
+                val current = editor.text.toString()
+                val candidate = try {
+                    exit.appendTo(current, name.text.toString(), suffix.text.toString(), cidrs.text.toString())
+                } catch (e: WireGuardImport.Failure) {
+                    feedback.text = e.message
+                    return@setOnClickListener
+                }
+                val fallback = "Could not validate the combined profile. Use an unused exit name and a distinct WireGuard key pair. Check the current TOML and make sure AllowedIPs covers the DNS server."
+                add.isEnabled = false
+                listOf(name, suffix, cidrs).forEach { it.isEnabled = false }
+                feedback.text = "Validating offline…"
+                fun retry(message: String) {
+                    if (!dialog.isShowing) return
+                    feedback.text = message
+                    add.isEnabled = true
+                    listOf(name, suffix, cidrs).forEach { it.isEnabled = true }
+                }
+                backgroundWork(fallback, { check(!Native.validate(candidate).startsWith("!")) }, failed = { retry(fallback) }) {
+                    if (!dialog.isShowing) return@backgroundWork
+                    if (editor.text.toString() != current) {
+                        retry("The editor changed. Validate again to add this exit to the current profile.")
+                        return@backgroundWork
+                    }
+                    editor.setText(candidate)
+                    dialog.dismiss()
+                    wireGuardNote("WireGuard exit added and validated offline. Import another file to add another exit. Save or apply when ready.")
+                }
+            }
+        }
+        dialog.show()
+    }
+
+    private fun wireGuardNote(text: String) {
+        wireGuardMessage.visibility = View.VISIBLE
+        wireGuardMessage.text = text
     }
 
     private fun inspect(save: Boolean) {
@@ -317,11 +395,16 @@ class MainActivity : Activity() {
         dialog.show()
     }
 
-    private fun <T> backgroundWork(fallback: String, work: () -> T, done: (T) -> Unit) {
+    private fun <T> backgroundWork(
+        fallback: String,
+        work: () -> T,
+        failed: (Throwable) -> Unit = { note(safeError(it, fallback)) },
+        done: (T) -> Unit,
+    ) {
         worker.execute {
             val result = runCatching { Native.initialize(this); work() }
             runOnUiThread {
-                if (!isDestroyed && !isFinishing) result.fold(done) { note(safeError(it, fallback)) }
+                if (!isDestroyed && !isFinishing) result.fold(done, failed)
             }
         }
     }

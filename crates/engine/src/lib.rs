@@ -4,6 +4,7 @@ mod dns;
 mod egress;
 mod http;
 mod socks;
+mod wireguard;
 
 use anyhow::{Context, Result, ensure};
 pub use peer::peer_id;
@@ -48,6 +49,7 @@ struct Endpoint {
     config: Option<toml::Value>,
 }
 struct Snapshot {
+    tunnels: wireguard::Tunnels,
     cache: cache::Cache,
     policy: Policy,
     auth: Option<Auth>,
@@ -103,6 +105,7 @@ impl Snapshot {
             })
         };
         let snap = Arc::new(Self {
+            tunnels: wireguard::Tunnels::new(&policy, old),
             policy,
             auth,
             endpoint,

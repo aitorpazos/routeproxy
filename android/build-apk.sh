@@ -30,6 +30,7 @@ case "${1:-release}" in
 esac
 cargo metadata --locked --offline --format-version 1 --filter-platform aarch64-linux-android \
   | python3 android/collect-tun-notices.py "$root/android/app/build/generated/routeproxy/assets"
+cp WIREGUARD-NOTICES.txt "$root/android/app/build/generated/routeproxy/assets/third-party/"
 # r28 defaults to 16 KiB ELF alignment; provision both Rust targets beforehand.
 cargo ndk --platform 30 -t arm64-v8a -t x86_64 -o "$root/android/app/build/generated/routeproxy/jniLibs" \
   build --locked --offline --release -p android-ffi

@@ -4,6 +4,7 @@ version = "0.1.0"
 edition = "2024"
 
 [dependencies]
+wgstack = { path = "../wgstack" }
 policy = { path = "../policy" }
 peer = { path = "../peer" }
 anyhow = "1"

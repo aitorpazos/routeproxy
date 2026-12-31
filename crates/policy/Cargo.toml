@@ -5,9 +5,11 @@ edition = "2024"
 publish = false
 
 [dependencies]
+base64="0.22"
+zeroize="1"
 anyhow = "1"
 idna = "1"
-ipnet = "2"
+ipnet = { version = "2", features = ["serde"] }
 iroh-base = { version = "=1.7.0", default-features = false, features = ["key"] }
 regex = "1"
 regex-automata = { version = "0.4", features = ["dfa-build"] }

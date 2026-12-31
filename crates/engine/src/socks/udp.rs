@@ -70,8 +70,26 @@ pub(super) async fn associate(
     jobs.shutdown().await;
     Ok(())
 }
+enum Out {
+    Socket(UdpSocket),
+    Tunnel(wgstack::Datagram),
+}
+impl Out {
+    async fn send(&self, b: &[u8]) -> Result<usize> {
+        match self {
+            Self::Socket(s) => Ok(s.send(b).await?),
+            Self::Tunnel(s) => s.send(b).await,
+        }
+    }
+    async fn recv(&self, b: &mut [u8]) -> Result<usize> {
+        match self {
+            Self::Socket(s) => Ok(s.recv(b).await?),
+            Self::Tunnel(s) => s.recv(b).await,
+        }
+    }
+}
 struct Path {
-    out: UdpSocket,
+    out: Out,
     control: Option<TcpStream>,
     header: Vec<u8>,
 }
@@ -80,6 +98,20 @@ async fn open(s: &Snapshot, h: &str, p: u16) -> Result<Path> {
     let e = exits.first().context("empty route")?;
     let mut header = vec![0, 0, 0];
     let (target, control) = match e.kind.as_str() {
+        "wireguard" => {
+            let cfg = s.wg_config(e)?;
+            let target = dns::resolve(s, e, h, p)
+                .await?
+                .into_iter()
+                .find(|a| cfg.allows(a.ip()))
+                .context("no target inside WireGuard policy")?;
+            encode(&mut header, &target.ip().to_string(), p)?;
+            return Ok(Path {
+                out: Out::Tunnel(s.wg_udp(e, target).await?),
+                control: None,
+                header,
+            });
+        }
         "direct" => {
             let target = *dns::resolve(s, e, h, p)
                 .await?
@@ -117,7 +149,7 @@ async fn open(s: &Snapshot, h: &str, p: u16) -> Result<Path> {
     .await?;
     out.connect(target).await?;
     Ok(Path {
-        out,
+        out: Out::Socket(out),
         control,
         header,
     })

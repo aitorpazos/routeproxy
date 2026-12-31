@@ -39,6 +39,14 @@ struct ExitConfig {
     address: Option<String>,
     peer_id: Option<String>,
     dns_trust: Option<String>,
+    private_key: Option<String>,
+    public_key: Option<String>,
+    preshared_key: Option<String>,
+    addresses: Option<Vec<ipnet::IpNet>>,
+    allowed_ips: Option<Vec<ipnet::IpNet>>,
+    endpoint: Option<String>,
+    persistent_keepalive: Option<u16>,
+    mtu: Option<usize>,
 }
 
 #[derive(Deserialize, Default)]
@@ -99,6 +107,7 @@ pub(crate) struct Feed {
 }
 
 pub(crate) struct Compiled {
+    wireguard: BTreeMap<String, WireGuard>,
     pub(crate) feeds: Vec<Feed>,
     pub(crate) listen: Listen,
     local: Vec<Rule>,
@@ -119,6 +128,7 @@ impl Compiled {
             self.all_through,
         )?;
         Ok(Policy {
+            wireguard: self.wireguard,
             listen: self.listen,
             local: self.local,
             sources,
@@ -172,12 +182,37 @@ pub(crate) fn compile(text: &str) -> Result<Compiled> {
     let advertised = format_authority(&advertise_host, advertise_port);
 
     let mut exits = BTreeMap::new();
+    let mut wireguard = BTreeMap::new();
     for (name, value) in profile.exits {
         // These are also displayed in diagnostics; exclude control characters and reserve `deny`.
         ensure!(
             valid_key(&name) && name != "deny",
             "invalid or reserved exit name"
         );
+        if value.kind == "wireguard" {
+            let tunnel =
+                WireGuard::parse(&value, &listeners).with_context(|| format!("exit {name}"))?;
+            ensure!(
+                !wireguard
+                    .values()
+                    .any(|other: &WireGuard| other.public_key == tunnel.public_key
+                        && other.private_key == tunnel.private_key),
+                "duplicate WireGuard key pair: use one named exit for all matching rules"
+            );
+            wireguard.insert(name.clone(), tunnel);
+        } else {
+            ensure!(
+                value.private_key.is_none()
+                    && value.public_key.is_none()
+                    && value.preshared_key.is_none()
+                    && value.addresses.is_none()
+                    && value.allowed_ips.is_none()
+                    && value.endpoint.is_none()
+                    && value.persistent_keepalive.is_none()
+                    && value.mtu.is_none(),
+                "WireGuard settings require kind=wireguard"
+            );
+        }
         let exit =
             validate_exit(&name, value, &listeners).with_context(|| format!("exit {name}"))?;
         ensure!(
@@ -244,6 +279,7 @@ pub(crate) fn compile(text: &str) -> Result<Compiled> {
         })
         .collect::<Result<_>>()?;
     Ok(Compiled {
+        wireguard,
         feeds,
         listen: profile.listen,
         local,
@@ -334,6 +370,102 @@ pub(crate) fn check_loop(host: &str, port: u16, listeners: &[SocketAddr]) -> Res
     Ok(())
 }
 
+/// Secrets are deliberately excluded from Exit, Debug, PAC and route previews.
+#[derive(PartialEq, Eq)]
+pub struct WireGuard {
+    pub private_key: zeroize::Zeroizing<[u8; 32]>,
+    pub public_key: [u8; 32],
+    pub preshared_key: Option<zeroize::Zeroizing<[u8; 32]>>,
+    pub endpoint: String,
+    pub addresses: Vec<IpAddr>,
+    pub allowed_ips: Vec<ipnet::IpNet>,
+    pub persistent_keepalive: Option<u16>,
+    pub mtu: usize,
+}
+impl WireGuard {
+    pub fn allows(&self, ip: IpAddr) -> bool {
+        !ip.is_unspecified()
+            && !ip.is_multicast()
+            && !ip.is_loopback()
+            && ip == ip.to_canonical()
+            && !self.addresses.contains(&ip)
+            && self.addresses.iter().any(|a| a.is_ipv4() == ip.is_ipv4())
+            && self.allowed_ips.iter().any(|net| net.contains(&ip))
+    }
+    fn parse(value: &ExitConfig, listeners: &[SocketAddr]) -> Result<Self> {
+        use base64::{Engine, engine::general_purpose::STANDARD};
+        use zeroize::Zeroizing;
+        fn key(v: &str) -> Result<[u8; 32]> {
+            let mut k = [0; 32];
+            ensure!(
+                STANDARD.decode_slice(v, &mut k).ok() == Some(32) && k != [0; 32],
+                "expected nonzero 32-byte WireGuard key in standard Base64"
+            );
+            Ok(k)
+        }
+        let (host, port) = authority(value.endpoint.as_deref().context("missing endpoint")?)?;
+        check_loop(&host, port, listeners)?;
+        let addresses: Vec<_> = value
+            .addresses
+            .as_ref()
+            .context("missing addresses")?
+            .iter()
+            .map(|n| n.addr())
+            .collect();
+        ensure!(
+            !addresses.is_empty()
+                && addresses.len() <= 2
+                && addresses.iter().all(|ip| !ip.is_loopback()
+                    && !ip.is_unspecified()
+                    && !ip.is_multicast()
+                    && ip.to_canonical() == *ip)
+                && (addresses.len() == 1 || addresses[0].is_ipv4() != addresses[1].is_ipv4()),
+            "use one unicast tunnel address per family"
+        );
+        let allowed_ips = value.allowed_ips.clone().context("missing allowed_ips")?;
+        ensure!(
+            !allowed_ips.is_empty()
+                && allowed_ips.len() <= 1024
+                && allowed_ips.iter().all(|n| n.addr() == n.network()),
+            "expected canonical allowed_ips networks"
+        );
+        let mtu = value.mtu.unwrap_or(1380);
+        ensure!(
+            (1280..=1420).contains(&mtu),
+            "WireGuard MTU must be 1280–1420"
+        );
+        let wg = Self {
+            private_key: Zeroizing::new(key(value
+                .private_key
+                .as_deref()
+                .context("missing private_key")?)?),
+            public_key: key(value.public_key.as_deref().context("missing public_key")?)?,
+            preshared_key: value
+                .preshared_key
+                .as_deref()
+                .map(key)
+                .transpose()?
+                .map(Zeroizing::new),
+            addresses,
+            allowed_ips,
+            endpoint: format_authority(&host, port),
+            persistent_keepalive: value.persistent_keepalive.filter(|n| *n != 0),
+            mtu,
+        };
+        let dns = validate_dns(&value.dns, &["udp", "tcp"], &[])?;
+        let resolver = dns
+            .split_once("://")
+            .context("invalid resolver")?
+            .1
+            .parse::<SocketAddr>()?;
+        ensure!(
+            wg.allows(resolver.ip()),
+            "WireGuard DNS must be within allowed_ips and have an interface address of the same family"
+        );
+        Ok(wg)
+    }
+}
+
 fn validate_exit(
     name: &str,
     mut value: ExitConfig,
@@ -348,6 +480,16 @@ fn validate_exit(
         ensure!(valid_key(trust), "invalid DNS trust identifier");
     }
     let (address, dns) = match value.kind.as_str() {
+        "wireguard" => {
+            ensure!(
+                value.address.is_none()
+                    && value.peer_id.is_none()
+                    && value.pac.is_none()
+                    && value.dns_trust.is_none(),
+                "WireGuard requires an isolated DNS and routing boundary"
+            );
+            (None, validate_dns(&value.dns, &["udp", "tcp"], &[])?)
+        }
         "direct" => {
             ensure!(
                 value.address.is_none() && value.peer_id.is_none(),

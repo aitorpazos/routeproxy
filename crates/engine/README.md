@@ -37,10 +37,14 @@ Documentation addresses are placeholders. For a paired `kind = "iroh"` exit set 
 
 Optional `[auth]` requires both `username` and `password` strings (1–255 UTF-8 bytes each, no colon in username). Supply them through a protected profile, not version control. This selects RFC 1929 on SOCKS5 and HTTP Basic on the proxy, not the parent. Plain HTTP and SOCKS do not encrypt credentials; use loopback or a trusted encrypted transport. Non-loopback HTTP/SOCKS binds require auth. DNS and `GET /proxy.pac` are unauthenticated, loopback only. Loopback does not isolate apps or users.
 
+## WireGuard
+
+See [WireGuard exits](../../docs/wireguard.md). Each named exit has a lazy, independent userspace stack. Only the configured outer endpoint is bootstrapped by the host. A policy reload shares unchanged tunnel instances; network changes require reconnecting to refresh the endpoint. WireGuard routes skip the DNS cache.
+
 ## Boundaries
 
 - HTTP/1.x: one request per connection. CONNECT uses authority form. Forwarding accepts an absolute HTTP URL and matching Host. No TLS interception or WebSocket upgrade. Parent proxies must accept unauthenticated connections. Only pre-payload connection failures can advance to an explicitly configured stream alternative.
-- UDP ASSOCIATE: send unfragmented datagrams from the control connection's IP and a stable UDP port. The relay supports direct and SOCKS5 routes (same-IP parent relay); unsupported datagrams are dropped, never sent directly. UDP port 53 uses the DNS router. BIND is rejected. Each association permits 32 active destinations. Keep the TCP channel open.
+- UDP ASSOCIATE: send unfragmented datagrams from the control connection's IP and a stable UDP port. The relay supports direct, WireGuard and SOCKS5 routes (same-IP parent relay); unsupported datagrams are dropped, never sent directly. UDP port 53 uses the DNS router. BIND is rejected. Each association permits 32 active destinations. Keep the TCP channel open.
 - DNS accepts one question per packet, over UDP or length-prefixed TCP. Routing uses the question name and only the ordered exits approved for it. Direct DNS supports `udp://IP:port` (TCP retry on truncation), `tcp://IP:port`, HTTPS and `system`. `system` uses the OS for direct target lookup and the first `/etc/resolv.conf` nameserver for raw DNS. Where unavailable (notably Android and Windows), configure an explicit resolver for raw queries. Do not point the underlying resolver at this service. Use numeric control-plane addresses where the OS resolver is not independent. Verify private zone reachability at deployment; the peer exit probes its configured resolver, not every target zone.
 - SOCKS5 transports DNS via TCP or DoH. HTTP parents tunnel HTTPS DNS with CONNECT. DoH uses POST, public WebPKI roots and no redirects. Exhausted resolver paths produce SERVFAIL. A bounded positive cache ages TTLs per generation; peer and multi-exit routes bypass it. Expiring feeds refresh before expiry. Browser PAC settings do not route arbitrary device DNS. Android TUN capture, attribution, socket protection and consent are outside this crate.
 

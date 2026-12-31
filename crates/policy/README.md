@@ -11,6 +11,10 @@ Start with `version = 1`, `default` (named exit or `deny`), `unknown_ip` (named 
 - `kind = "direct"` supports `dns = "system"`, `udp://IP:PORT`, `tcp://IP:PORT`, and HTTPS DoH. `pac = "through"` (default) sends browsers through the engine; `pac = "skip"` delegates browser connections and resolution to the browser. `socks5` requires `address` and DNS/TCP or DoH; `http` requires `address` and DoH; `iroh` requires a valid `peer_id` and `dns = "peer"` (no network address).
 - Generated PAC never contains upstream endpoints or an implicit `; DIRECT`. `[pac] advertise = "host:port"` overrides the HTTP listener address presented to clients. Use it for wildcard or ephemeral HTTP listeners and when a client must reach the engine through a different address. `[pac] all_through = true` suppresses every bypass without changing the engine's routing. IP addresses always go through the engine; use a through exit for CIDRs and `unknown_ip`, or use the all-through profile.
 
+## WireGuard
+
+[WireGuard exits](../../docs/wireguard.md) accept a numeric UDP/TCP resolver inside `allowed_ips`. Keys and endpoints are not included in `Exit` or `Decision` output. An imported PAC proxy token may be mapped to a WireGuard exit, but its alternatives must all reference that same tunnel.
+
 ## PAC feeds
 
 Each `[[pac.sources]]` chooses one `url` (`https://`, or a local `file:///…` fixture) or `path` (a local fixture, relative to the process working directory). Map literal PAC tokens to approved non-direct exits, e.g. `map = { "SOCKS5 office.example:1080" = "office" }`. Tokens are identifiers for the mapping; the fetched script cannot introduce a route or proxy address. `PROXY`, `SOCKS`, and `SOCKS5` are supported.

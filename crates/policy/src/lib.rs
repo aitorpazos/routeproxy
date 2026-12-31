@@ -1,4 +1,5 @@
 mod config;
+pub use config::WireGuard;
 mod fetch;
 mod pac;
 
@@ -73,6 +74,7 @@ pub struct Decision {
 }
 
 pub struct Policy {
+    pub wireguard: std::collections::BTreeMap<String, WireGuard>,
     pub listen: Listen,
     local: Vec<Rule>,
     sources: Vec<Source>,

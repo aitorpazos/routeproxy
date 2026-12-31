@@ -1,6 +1,6 @@
 <img src="art/routeproxy.svg" alt="" width="96" height="96">
 
-# RouteProxy · 0.1.1 preview
+# RouteProxy · 0.2.0 preview
 
 One Rust policy shared by a command-line daemon, browser PAC endpoint and Android app. Start on loopback. A PAC file controls cooperating applications only; it does not install a DNS server or guarantee access control.
 
@@ -22,6 +22,10 @@ The starter profile uses local internet access, bypasses `printer.test` in the P
 - Raw DNS: UDP or TCP `127.0.0.1:1053`. Test with `./routeproxy resolve example.org --config examples/routeproxy.toml`. Use an explicit upstream resolver if system nameservers are unavailable. Do not configure a DNS loop.
 
 The daemon watches the profile. A rejected reload preserves the last valid configuration; on Unix send SIGHUP to refresh immediately. Restart when changing listeners, peer ACLs or identity. `peer-id --data-dir DIR` prints only the public identity. Keep DIR private; never share its contents. `pac export` prints the generated PAC. `upstreams status` probes configured proxy TCP ports; this is not full upstream authentication or a peer connectivity test. `explain` is offline and requires local PAC inputs; `check` loads feeds, not listeners or peer services.
+
+## WireGuard without system routes
+
+[Configure one or more WireGuard exits](docs/wireguard.md) to carry matching TCP, DNS and SOCKS5 UDP traffic inside RouteProxy. On Android use **Import WireGuard .conf** once per tunnel. Explicit proxy mode does not request the Android VPN slot. Device VPN mode uses one Android VPN for all exits. For overlapping private networks choose separate suffixes and virtual DNS addresses. On desktop keep the profile private (`chmod 600` on Unix); no kernel WireGuard interface, elevated privileges or routing changes are required.
 
 ## Routing and feeds
 
