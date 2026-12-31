@@ -1,6 +1,6 @@
 <img src="art/routeproxy.svg" alt="" width="96" height="96">
 
-# RouteProxy · 0.3.0 preview
+# RouteProxy · 0.4.0
 
 One Rust policy shared by a command-line daemon, browser PAC endpoint and Android app. Start on loopback. A PAC file controls cooperating applications only; it does not install a DNS server or guarantee access control.
 
@@ -46,7 +46,7 @@ Local rules win over imported feeds. `direct = "continue"` allows another feed t
 - Linux: run in foreground or use `packaging/systemd/routeproxy.service`. Install the binary in `/usr/local/bin` and a readable non-secret profile in `/etc/routeproxy/profile.toml` before enabling. For secrets, provision a dedicated service identity and restricted file permissions rather than making the profile world-readable.
 - macOS: build with Xcode command line tools on a Mac. The optional LaunchAgent expects `/usr/local/bin/routeproxy` and `/usr/local/etc/routeproxy.toml`. Review `packaging/launchd/app.routeproxy.agent.plist` before loading. This is not a notarized distribution.
 - [Windows service](packaging/windows/README.md): review service account, directory ACLs and firewall settings. The CLI works separately from the service wrapper. Cross-built binaries require native Windows validation.
-- [Android](android/README.md): choose explicit proxy or grant VPN consent. Device VPN supports TCP and DNS, not general UDP. Use virtual addresses for domain attribution. Other local apps can reach loopback listeners. A preview signed with a disposable test certificate is not production-signed; a later build with another signer requires uninstall/reinstall, which removes local profiles and identity. Plan to pair again. Do not use for sensitive production traffic without device qualification.
+- [Android](android/README.md): choose explicit proxy or grant VPN consent. Device VPN supports TCP and DNS, not general UDP. Use virtual addresses for domain attribution. Other local apps can reach loopback listeners. Starting with v0.4.0 all release APKs use a [persistent Android signer](android/README.md#release-signing). For older disposable previews save your profile securely before the one-time uninstall, then pair your peers again. Do not use for sensitive production traffic without device qualification.
 
 ## Reproduction
 
@@ -56,4 +56,4 @@ Run `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targe
 
 [CI](../../actions/workflows/ci.yml) runs on pushes to `main`, pull requests and manual dispatch. The Linux job runs formatting, Clippy, workspace tests and live CLI tests. Native macOS ARM64 and Windows x64 jobs build and exercise the CLI. Android builds both Rust ABIs and compiles the instrumentation suite; compilation is not a device test. Gradle can fetch dependencies in CI via `ROUTEPROXY_FETCH_GRADLE=1`; local builds remain offline by default. Pull requests do not receive a release signing key.
 
-[Release](../../actions/workflows/release.yml) can be dispatched manually on `main` for a **dry run**. Download `release-bundle` from the run and verify it using `sha256sum -c SHA256SUMS.txt`. Manual runs never publish. To prepare a release, update the CLI version, Android versionName and Android versionCode, merge to `main`, and push a matching `vMAJOR.MINOR.PATCH` tag. The workflow checks the tagged revision is on main, reruns CI and collects Linux x64, ARM64 and ARMv7, macOS, Windows, ARM64, x86_64 and universal Android packages with checksums. Only the tag-triggered final job can create a **draft prerelease**; publication is manual. Android preview certificates are generated per run and discarded. Do not rely on them for upgrades. Desktop archives are unsigned; macOS builds are not notarized.
+[Release](../../actions/workflows/release.yml) can be dispatched manually on `main` for a **dry run**. Download `release-bundle` from the run and verify it using `sha256sum -c SHA256SUMS.txt`. Manual runs never publish. To prepare a release, update the CLI version, Android versionName and Android versionCode, merge to `main`, and push a matching `vMAJOR.MINOR.PATCH` tag. The workflow checks the tagged revision is on main, reruns CI and collects Linux x64, ARM64 and ARMv7, macOS, Windows, ARM64, x86_64 and universal Android packages with checksums. The release signer runs in an isolated tag-only environment. CI and manual dry runs produce unsigned APKs. Only the tag-triggered final job can create a **draft release**; publication follows verification. Desktop archives are unsigned; macOS builds are not notarized.

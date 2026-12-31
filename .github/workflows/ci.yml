@@ -43,6 +43,7 @@ jobs:
           cargo clippy --locked --workspace --all-targets -- -D warnings
           cargo test --locked --workspace
           python3 tests/packaging.py
+          python3 tests/release_signing.py
       - name: Build native executables and exercise policy
         run: |
           packages=(-p routeproxy)
@@ -152,31 +153,25 @@ jobs:
         run: |
           bash android/build-apk.sh release
           gradle --no-daemon -p android :app:assembleDebugAndroidTest
-      - name: Verify native libraries and sign disposable preview builds
+      - name: Verify unsigned APKs without release credentials
         shell: bash
         run: |
           set -euo pipefail
           export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
           mkdir dist
-          umask 077
-          PREVIEW_PASS="$(openssl rand -hex 32)"
-          export PREVIEW_PASS
-          key="$RUNNER_TEMP/preview.p12"
-          keytool -genkeypair -keystore "$key" -storepass:env PREVIEW_PASS -alias preview -keyalg RSA -keysize 3072 -dname 'CN=RouteProxy Disposable Test Only' -validity 90
           for abi in universal arm64-v8a x86_64; do
-            src="android/app/build/outputs/apk/release/app-$abi-release-unsigned.apk"
-            dest="dist/RouteProxy-$abi-preview.apk"
-            apksigner sign --ks "$key" --ks-pass env:PREVIEW_PASS --out "$dest" "$src"
-            apksigner verify "$dest"
+            dest="dist/RouteProxy-$abi-unsigned.apk"
+            cp "android/app/build/outputs/apk/release/app-$abi-release-unsigned.apk" "$dest"
             zipalign -c -P 16 4 "$dest"
+            unzip -tq "$dest" assets/third-party/WIREGUARD-NOTICES.txt
+            if apksigner verify "$dest" >/dev/null 2>&1; then exit 1; fi
           done
-          unzip -t dist/RouteProxy-universal-preview.apk assets/third-party/WIREGUARD-NOTICES.txt
           for abi in arm64-v8a x86_64; do
-            unzip -t dist/RouteProxy-universal-preview.apk "lib/$abi/librouteproxy_android.so"
+            unzip -t dist/RouteProxy-universal-unsigned.apk "lib/$abi/librouteproxy_android.so"
           done
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: package-android
+          name: unsigned-android
           path: dist/*.apk
           if-no-files-found: error
           retention-days: 7

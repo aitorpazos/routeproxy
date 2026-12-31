@@ -9,6 +9,8 @@ permissions:
 
 jobs:
   version:
+    outputs:
+      code: ${{ steps.versions.outputs.code }}
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -17,23 +19,97 @@ jobs:
           persist-credentials: false
           fetch-depth: 0
       - name: Require matching desktop and Android versions
+        id: versions
         run: |
           python3 - <<'PY'
-          import os, pathlib, re, tomllib
+          import os, pathlib, re, tomllib, subprocess
           version = tomllib.loads(pathlib.Path('crates/routeproxy/Cargo.toml').read_text())['package']['version']
           android = pathlib.Path('android/app/build.gradle.kts').read_text()
           assert re.fullmatch(r'[0-9]+[.][0-9]+[.][0-9]+', version)
           assert f'versionName = "{version}"' in android
           if os.environ['GITHUB_EVENT_NAME'] == 'push':
               assert os.environ['GITHUB_REF_NAME'] == 'v' + version
-          print('Version:', version)
+          def code(text):
+              return int(re.search(r'(?m)^\s*versionCode\s*=\s*(\d+)\s*$', text)[1])
+          current = code(android)
+          assert 0 < current <= 2100000000
+          tags = subprocess.check_output(['git','tag','--merged','HEAD','--list','v*'], text=True).splitlines()
+          for tag in tags:
+              if tag == 'v'+version or not re.fullmatch(r'v[0-9]+[.][0-9]+[.][0-9]+',tag):
+                  continue
+              prior = subprocess.check_output(['git','show',tag+':android/app/build.gradle.kts'], text=True)
+              assert current > code(prior), f'Android versionCode must exceed {tag}'
+          with open(os.environ['GITHUB_OUTPUT'],'a') as f:
+              print('code='+str(current),file=f)
+          print('Version:', version, current)
           PY
           git merge-base --is-ancestor HEAD origin/main
   build:
     needs: version
     uses: ./.github/workflows/ci.yml
+  sign_android:
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    needs: [version, build]
+    environment: android-release
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: unsigned-android
+          path: unsigned
+      - name: Check identity and version before signing
+        env:
+          CODE: ${{ needs.version.outputs.code }}
+        run: |
+          set -euo pipefail
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          for abi in universal arm64-v8a x86_64; do
+            src="unsigned/RouteProxy-$abi-unsigned.apk"
+            test -f "$src" && test ! -L "$src"
+            aapt dump badging "$src" > "$RUNNER_TEMP/package.txt"
+            grep -F "package: name='app.routeproxy' versionCode='$CODE' versionName='${GITHUB_REF_NAME#v}'" "$RUNNER_TEMP/package.txt"
+            zipalign -c -P 16 4 "$src"
+          done
+      - name: Sign all APKs with the pinned release identity
+        env:
+          ANDROID_KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_B64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          EXPECTED_SIGNER: "fdf70ba52134d3fb4eadf2eeb30a237bfbdab338da8732bbc75284047dfc9368"
+        run: |
+          set -euo pipefail
+          umask 077
+          : "${ANDROID_KEYSTORE_B64:?Missing release keystore}"
+          : "${ANDROID_KEYSTORE_PASSWORD:?Missing release password}"
+          export PATH="$ANDROID_HOME/build-tools/35.0.0:$PATH"
+          key=$(mktemp "$RUNNER_TEMP/routeproxy.XXXXXXXX")
+          trap 'rm -f -- "$key"' EXIT
+          printf '%s' "$ANDROID_KEYSTORE_B64" | base64 --decode > "$key"
+          unset ANDROID_KEYSTORE_B64
+          mkdir signed
+          for abi in universal arm64-v8a x86_64; do
+            out="signed/RouteProxy-$abi.apk"
+            apksigner sign --ks "$key" --ks-type PKCS12 --ks-key-alias routeproxy \
+              --ks-pass env:ANDROID_KEYSTORE_PASSWORD --key-pass env:ANDROID_KEYSTORE_PASSWORD \
+              --v4-signing-enabled false --out "$out" "unsigned/RouteProxy-$abi-unsigned.apk"
+            apksigner verify --verbose --print-certs "$out" > "$RUNNER_TEMP/cert.txt"
+            grep -Fx 'Number of signers: 1' "$RUNNER_TEMP/cert.txt"
+            grep -Fx "Signer #1 certificate SHA-256 digest: $EXPECTED_SIGNER" "$RUNNER_TEMP/cert.txt"
+            zipalign -c -P 16 4 "$out"
+          done
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-android
+          path: signed/*.apk
+          if-no-files-found: error
+          retention-days: 7
   bundle:
-    needs: build
+    needs: [build, sign_android]
+    if: >-
+      always() && !cancelled() && needs.build.result == 'success' &&
+      (needs.sign_android.result == 'success' || (github.event_name == 'workflow_dispatch' && needs.sign_android.result == 'skipped'))
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -42,19 +118,28 @@ jobs:
           pattern: package-*
           merge-multiple: true
           path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: github.event_name == 'workflow_dispatch'
+        with:
+          name: unsigned-android
+          path: dist
       - name: Verify the full release set and generate checksums
         working-directory: dist
         run: |
           set -euo pipefail
+          suffix=''
+          if [[ $GITHUB_EVENT_NAME == workflow_dispatch ]]; then suffix=-unsigned; fi
           files=(
             RouteProxy-linux-x64.tar.gz
             RouteProxy-linux-arm64.tar.gz
             RouteProxy-linux-armv7.tar.gz
             RouteProxy-macos-arm64.tar.gz
             RouteProxy-windows-x64.zip
-            RouteProxy-{arm64-v8a,x86_64,universal}-preview.apk
+            RouteProxy-{arm64-v8a,x86_64,universal}"$suffix".apk
           )
           for f in "${files[@]}"; do test -s "$f"; done
+          actual=(*)
+          test "${#actual[@]}" -eq "${#files[@]}"
           for f in *.tar.gz; do tar tzf "$f" | grep -Fx routeproxy; done
           for f in *.zip *.apk; do unzip -tq "$f"; done
           sha256sum "${files[@]}" > SHA256SUMS.txt
@@ -83,7 +168,7 @@ jobs:
         run: |
           cd dist
           sha256sum --check SHA256SUMS.txt
-          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft --prerelease \
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" --verify-tag --draft \
             --title "RouteProxy $GITHUB_REF_NAME" --generate-notes \
-            --notes 'Android preview APKs have a disposable signing identity. They are for testing, not in-place production updates. Desktop binaries are not code-signed or notarized.' \
+            --notes 'Android APKs use the persistent RouteProxy release certificate. Back up profiles before removing disposable preview builds. Desktop packages are not signed or notarized.' \
             RouteProxy-* SHA256SUMS.txt
