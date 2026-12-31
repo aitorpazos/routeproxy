@@ -1,0 +1,6 @@
+<resources>
+    <style name="RouteProxyTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0C1521</item>
+        <item name="android:colorAccent">#75E6CA</item>
+    </style>
+</resources>

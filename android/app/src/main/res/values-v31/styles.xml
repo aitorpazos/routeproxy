@@ -1,0 +1,8 @@
+<resources>
+    <style name="RouteProxyTheme" parent="android:style/Theme.Material.NoActionBar">
+        <item name="android:windowBackground">#0C1521</item>
+        <item name="android:colorAccent">#75E6CA</item>
+        <item name="android:windowSplashScreenBackground">#0C1521</item>
+        <item name="android:windowSplashScreenAnimatedIcon">@mipmap/ic_launcher</item>
+    </style>
+</resources>

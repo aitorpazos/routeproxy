@@ -1,4 +1,6 @@
-# RouteProxy · 0.1.0 preview
+<img src="art/routeproxy.svg" alt="" width="96" height="96">
+
+# RouteProxy · 0.1.1 preview
 
 One Rust policy shared by a command-line daemon, browser PAC endpoint and Android app. Start on loopback. A PAC file controls cooperating applications only; it does not install a DNS server or guarantee access control.
 

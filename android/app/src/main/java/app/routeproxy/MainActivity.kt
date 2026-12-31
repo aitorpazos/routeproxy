@@ -22,6 +22,7 @@ import android.view.WindowInsets
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.RadioButton
 import android.widget.RadioGroup
@@ -72,8 +73,16 @@ class MainActivity : Activity() {
             view.setPadding(padding.left, padding.top, padding.right, padding.bottom)
             insets
         }
-        screen.addView(label("ROUTING CONTROL", 12, primary, true).apply { letterSpacing = 0.18f })
-        screen.addView(label("RouteProxy", 38, ink, true))
+        val header = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        header.addView(ImageView(this).apply {
+            setImageResource(R.mipmap.ic_launcher)
+            importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO
+        }, LinearLayout.LayoutParams(dp(54), dp(54)).apply { marginEnd = dp(12) })
+        header.addView(stack().apply {
+            addView(label("ROUTING CONTROL", 12, primary, true).apply { letterSpacing = 0.18f })
+            addView(label("RouteProxy", 34, ink, true))
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        screen.addView(header)
         screen.addView(label("One policy for connections, DNS and paired exits.", 16, muted))
 
         val state = card()

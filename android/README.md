@@ -1,3 +1,5 @@
+<img src="../art/routeproxy.svg" alt="" width="80" height="80">
+
 # RouteProxy on Android
 
 This application uses the same Rust engine as the CLI. RouteProxy does not run a separate executable. Android 11 (API 30) or newer; build arm64-v8a and x86_64 APKs and a universal APK containing both libraries. The app does not act as a peer exit.

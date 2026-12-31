@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 72 72" width="512" height="512">
+  <title>RouteProxy</title>
+  <defs>
+    <linearGradient id="sea" x1="0" y1="0" x2="1" y2="1">
+      <stop stop-color="#12566C"/><stop offset="0.57" stop-color="#10334D"/><stop offset="1" stop-color="#121B39"/>
+    </linearGradient>
+  </defs>
+  <rect width="72" height="72" rx="17" fill="url(#sea)"/>
+  <path fill="#64F4D1" fill-rule="evenodd" d="M16 45V26C16 18.27 22.27 12 30 12H41C50.39 12 58 19.61 58 29C58 38.39 50.39 46 41 46H31V36H41C44.87 36 48 32.87 48 29C48 25.13 44.87 22 41 22H30C27.79 22 26 23.79 26 26V45Z"/>
+  <path fill="#64F4D1" fill-rule="evenodd" d="M21 43A9 9 0 1 1 21 61A9 9 0 1 1 21 43Z M21 48.5A3.5 3.5 0 1 0 21 55.5A3.5 3.5 0 1 0 21 48.5Z"/>
+  <path fill="#F3FCFF" fill-rule="evenodd" d="M31 36H41L52 47L57 42L60 60L42 57L47 52L31 36Z"/>
+</svg>
