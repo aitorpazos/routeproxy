@@ -24,8 +24,7 @@ struct Profile {
     rules: Vec<RuleConfig>,
     #[serde(default)]
     pac: Pac,
-    #[serde(rename = "peer")]
-    _peer: Option<toml::Table>,
+    peer: Option<toml::Table>,
     #[serde(rename = "auth")]
     _auth: Option<toml::Table>,
 }
@@ -85,6 +84,7 @@ struct SourceConfig {
 struct RuleConfig {
     exact: Option<String>,
     suffix: Option<String>,
+    wildcard: Option<String>,
     regex: Option<String>,
     cidr: Option<String>,
     exit: String,
@@ -154,6 +154,11 @@ pub(crate) fn compile(text: &str) -> Result<Compiled> {
         anyhow::anyhow!("invalid profile TOML or schema at line {line}")
     })?;
     ensure!(profile.version == 1, "unsupported profile version");
+    // The peer runtime bootstraps its relay outside destination routing.
+    if let Some(relay) = profile.peer.as_ref().and_then(|peer| peer.get("relay")) {
+        let url = Url::parse(relay.as_str().context("invalid peer relay")?)?;
+        bootstrap_host(url.host_str().context("missing peer relay host")?)?;
+    }
     ensure!(
         profile.exits.len() <= 64 && profile.rules.len() <= 512 && profile.pac.sources.len() <= 16,
         "profile exceeds policy count limit"
@@ -244,14 +249,25 @@ pub(crate) fn compile(text: &str) -> Result<Compiled> {
     for (index, r) in profile.rules.into_iter().enumerate() {
         let id = format!("rules[{}]", index + 1);
         let result = (|| {
-            let matcher = match (r.exact, r.suffix, r.regex, r.cidr) {
-                (Some(host), None, None, None) => Matcher::Exact(name_match(&host)?),
-                (None, Some(host), None, None) => Matcher::Suffix(name_match(&host)?),
-                (None, None, Some(pattern), None) => Matcher::Regex(compile_regex(&pattern)?),
-                (None, None, None, Some(net)) => {
+            let matcher = match (r.exact, r.suffix, r.wildcard, r.regex, r.cidr) {
+                (Some(host), None, None, None, None) => Matcher::Exact(name_match(&host)?),
+                (None, Some(host), None, None, None) => Matcher::Suffix(name_match(&host)?),
+                (None, None, Some(glob), None, None) => {
+                    let glob = glob.strip_suffix('.').unwrap_or(&glob);
+                    ensure!(
+                        glob.len() <= 253
+                            && glob.split('.').all(|label| (1..=63).contains(&label.len())
+                                && !label.starts_with('-')
+                                && !label.ends_with('-')),
+                        "invalid wildcard hostname"
+                    );
+                    Matcher::Regex(compile_glob(&glob.to_ascii_lowercase())?)
+                }
+                (None, None, None, Some(pattern), None) => Matcher::Regex(compile_regex(&pattern)?),
+                (None, None, None, None, Some(net)) => {
                     Matcher::Cidr(net.parse().map_err(|_| anyhow::anyhow!("invalid CIDR"))?)
                 }
-                _ => bail!("specify exactly one of exact, suffix, regex or cidr"),
+                _ => bail!("specify exactly one of exact, suffix, wildcard, regex or cidr"),
             };
             let action = action(&r.exit)?;
             ensure!(
@@ -307,6 +323,22 @@ fn name_match(host: &str) -> Result<String> {
     Ok(host)
 }
 
+// Local wildcards and imported shExpMatch use the same anchored, bounded matcher.
+pub(crate) fn compile_glob(glob: &str) -> Result<Regex> {
+    let mut pattern = String::from("^");
+    for c in glob.chars() {
+        match c {
+            '*' => pattern.push_str(".*"),
+            '?' => pattern.push('.'),
+            '.' => pattern.push_str(r"\."),
+            '-' | 'a'..='z' | 'A'..='Z' | '0'..='9' => pattern.push(c),
+            _ => bail!("expected ASCII hostname characters, '*' or '?'"),
+        }
+    }
+    pattern.push('$');
+    compile_regex(&pattern)
+}
+
 pub(crate) fn compile_regex(pattern: &str) -> Result<Regex> {
     ensure!(
         !pattern.is_empty() && pattern.len() <= 512,
@@ -336,7 +368,13 @@ pub(crate) fn authority(value: &str) -> Result<(String, u16)> {
     );
     let port = port.parse::<u16>().context("invalid port")?;
     ensure!(port != 0, "port cannot be zero");
-    Ok((normalize_host(host)?, port))
+    Ok((bootstrap_host(host)?, port))
+}
+
+fn bootstrap_host(host: &str) -> Result<String> {
+    let host = normalize_host(host)?;
+    ensure!(!crate::is_onion(&host), "onion bootstrap is forbidden");
+    Ok(host)
 }
 
 fn overlaps(a: SocketAddr, b: SocketAddr) -> bool {
@@ -531,6 +569,23 @@ fn validate_exit(
             );
             (None, value.dns)
         }
+        "tor" => {
+            ensure!(
+                value.dns == "remote"
+                    && value.dns_trust.is_none()
+                    && value.peer_id.is_none()
+                    && value.pac.is_none(),
+                "Tor requires dns=remote and no trust, peer or PAC overrides"
+            );
+            let address = value.address.context("Tor requires address")?;
+            let addr = address
+                .parse::<SocketAddr>()
+                .context("Tor requires a numeric loopback socket")?;
+            ensure!(addr.ip().is_loopback(), "Tor must listen on loopback");
+            let (host, port) = authority(&address)?;
+            check_loop(&host, port, listeners)?;
+            (Some(addr.to_string()), value.dns)
+        }
         "socks5" | "http" => {
             ensure!(
                 value.peer_id.is_none() && value.pac.is_none(),
@@ -625,7 +680,7 @@ pub(crate) fn https_url(text: &str) -> Result<Url> {
 }
 
 pub(crate) fn url_address(url: &Url) -> Result<(String, u16)> {
-    let host = normalize_host(url.host_str().context("missing endpoint host")?)?;
+    let host = bootstrap_host(url.host_str().context("missing endpoint host")?)?;
     let port = url
         .port_or_known_default()
         .filter(|&p| p != 0)

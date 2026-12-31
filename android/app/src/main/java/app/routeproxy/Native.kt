@@ -18,6 +18,7 @@ internal object Native {
     external fun externalNetwork(handle: Long)
     external fun validate(text: String): String
     external fun preview(text: String, host: String): String
+    external fun addIroh(text: String, id: String, suffix: String, address: String): String
     external fun peerId(directory: String): String
     external fun start(text: String, directory: String, resolver: String, vpn: Boolean): String
     external fun attachTun(fd: Int, synthetic: Boolean): String

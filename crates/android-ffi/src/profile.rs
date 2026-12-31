@@ -180,3 +180,130 @@ pub fn effective(text: &str, resolver: &str, vpn: bool) -> Result<String> {
     }
     toml::to_string(&raw).map_err(|_| anyhow!("Invalid profile."))
 }
+/// Merge without replacing existing exits, comments, relay or discovery settings.
+pub fn pair(text: &str, id: &str, suffix: &str, address: &str) -> Result<String> {
+    use toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
+    ensure!(
+        id.len() == 64 && id.bytes().all(|c| c.is_ascii_hexdigit()),
+        "Use the exit’s full 64-character hexadecimal Iroh ID."
+    );
+    let id = id.to_ascii_lowercase();
+    let domain =
+        policy::normalize_host(suffix).map_err(|_| anyhow!("Enter a domain such as home.test."))?;
+    let original = validate(text)?;
+    let mut doc = text
+        .parse::<DocumentMut>()
+        .map_err(|_| anyhow!("Check the existing profile syntax."))?;
+    let peer = doc
+        .entry("peer")
+        .or_insert(Item::Table(Table::new()))
+        .as_table_mut()
+        .ok_or_else(|| anyhow!("Use a [peer] table for pairing."))?;
+    let relay_only = peer.get("relay_only").and_then(Item::as_bool) == Some(true);
+    let relay = peer
+        .get("relay")
+        .and_then(Item::as_str)
+        .is_some_and(|s| s.starts_with("https://") && s.len() > 8);
+    let discovery = peer.get("discovery").and_then(Item::as_bool) == Some(true);
+    ensure!(
+        !relay_only || relay,
+        "Relay-only mode requires an approved HTTPS relay."
+    );
+    let existing = peer
+        .get("direct")
+        .and_then(Item::as_table_like)
+        .and_then(|d| d.get(&id))
+        .and_then(Item::as_str)
+        .map(str::to_owned);
+    let input = if address.is_empty() {
+        existing.as_deref().unwrap_or_default()
+    } else {
+        address
+    };
+    if input.is_empty() {
+        ensure!(
+            relay || discovery,
+            "Enter the exit’s UDP address or configure a shared relay first. Its ID alone is not an address."
+        );
+    } else {
+        ensure!(
+            !relay_only,
+            "This profile is relay-only. Leave the address blank."
+        );
+        let addr = input
+            .parse::<SocketAddr>()
+            .map_err(|_| anyhow!("Use a numeric IP and UDP port, e.g. 192.0.2.15:35410."))?;
+        let ip = addr.ip().to_canonical();
+        ensure!(
+            addr.port() != 0
+                && !ip.is_loopback()
+                && !ip.is_unspecified()
+                && !ip.is_multicast()
+                && ip != IpAddr::V4(std::net::Ipv4Addr::BROADCAST),
+            "Enter the exit’s reachable IP and a nonzero UDP port."
+        );
+        if let Some(old) = existing {
+            ensure!(
+                old.parse::<SocketAddr>().ok() == Some(addr),
+                "This ID already has another address. Edit [peer.direct] to change it."
+            );
+        } else {
+            peer.entry("direct")
+                .or_insert(Item::Table(Table::new()))
+                .as_table_like_mut()
+                .ok_or_else(|| anyhow!("Check [peer.direct]."))?
+                .insert(&id, value(addr.to_string()));
+        }
+    }
+    let exits = doc
+        .get_mut("exits")
+        .and_then(Item::as_table_mut)
+        .ok_or_else(|| anyhow!("Use named exit tables in the profile."))?;
+    let known = exits
+        .iter()
+        .find(|(_, v)| {
+            v.get("kind").and_then(Item::as_str) == Some("iroh")
+                && v.get("peer_id").and_then(Item::as_str) == Some(id.as_str())
+        })
+        .map(|(n, _)| n.to_owned());
+    let name = if let Some(name) = known {
+        name
+    } else {
+        let name = format!("peer_{}", &id[..12]);
+        ensure!(
+            !exits.contains_key(&name),
+            "The generated exit name is taken. Rename it before pairing."
+        );
+        let mut exit = Table::new();
+        exit["kind"] = value("iroh");
+        exit["peer_id"] = value(id);
+        exit["dns"] = value("peer");
+        exits.insert(&name, Item::Table(exit));
+        name
+    };
+    if !original
+        .policy
+        .route(&domain)
+        .is_ok_and(|r| r.first().is_some_and(|e| e.name == name))
+    {
+        let rules = doc
+            .entry("rules")
+            .or_insert(Item::ArrayOfTables(ArrayOfTables::new()))
+            .as_array_of_tables_mut()
+            .ok_or_else(|| anyhow!("Use [[rules]] tables to add a domain."))?;
+        let mut rule = Table::new();
+        rule["suffix"] = value(domain.clone());
+        rule["exit"] = value(name.clone());
+        rules.push(rule);
+    }
+    let next = doc.to_string();
+    let checked = validate(&next)?;
+    ensure!(
+        checked
+            .policy
+            .route(&domain)
+            .is_ok_and(|r| r.first().is_some_and(|e| e.name == name)),
+        "An earlier rule blocks this route. Review rule order."
+    );
+    Ok(next)
+}

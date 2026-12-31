@@ -162,6 +162,16 @@ async fn flow(
     mut rx: mpsc::Receiver<Vec<u8>>,
 ) -> Result<()> {
     if p == 53 {
+        // DNS interception normally routes by question, not by relay destination.
+        // Never reinterpret a packet addressed to a Tor-only resolver as local DNS.
+        ensure!(
+            !policy::is_onion(&h)
+                && !s
+                    .policy
+                    .route(&h)
+                    .is_ok_and(|exits| exits.iter().any(|e| e.kind == "tor")),
+            "Tor has no datagram capability"
+        );
         let mut header = vec![0, 0, 0];
         encode(&mut header, &h, p)?;
         while let Some(data) = timeout(HANDSHAKE, rx.recv()).await? {

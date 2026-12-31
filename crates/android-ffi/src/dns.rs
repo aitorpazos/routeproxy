@@ -39,6 +39,46 @@ pub async fn resolve(
         "Expected a single DNS question"
     );
     let fail = || base_response(&request, ResponseCode::ServFail).to_vec();
+    // A Tor service has no public address. Never query any DNS server, including
+    // the local forwarding listener. The mapping is only a short-lived TCP handle.
+    let query = &request.queries()[0];
+    let host = query.name().to_ascii();
+    if policy::is_onion(&host) {
+        let denied = || base_response(&request, ResponseCode::NXDomain).to_vec();
+        let Some(map) = map else { return Ok(denied()?) };
+        let allowed = crate::SESSION.try_lock().is_ok_and(|slot| {
+            slot.as_ref()
+                .and_then(|s| s.running.as_ref())
+                .is_some_and(|run| run.is_tor_route(&host))
+        });
+        if !allowed
+            || query.query_class() != DNSClass::IN
+            || request
+                .extensions()
+                .as_ref()
+                .is_some_and(|ext| ext.flags().dnssec_ok)
+        {
+            return Ok(denied()?);
+        }
+        let mut response = base_response(&request, ResponseCode::NoError);
+        let ty = query.query_type();
+        if matches!(ty, RecordType::A | RecordType::AAAA) {
+            let map = map.clone();
+            let name = policy::normalize_host(&host)?;
+            let ip = tokio::task::spawn_blocking(move || {
+                map.lock()
+                    .map_err(|_| anyhow!("Mapping unavailable"))?
+                    .issue(&name, ty == RecordType::AAAA, MAX_TTL, Instant::now())
+            })
+            .await??;
+            let data = match ip {
+                IpAddr::V4(ip) => RData::A(A(ip)),
+                IpAddr::V6(ip) => RData::AAAA(AAAA(ip)),
+            };
+            response.add_answer(Record::from_rdata(query.name().clone(), MAX_TTL, data));
+        }
+        return Ok(response.to_vec()?);
+    }
     let result = timeout(Duration::from_secs(12), async {
         // Use the same routed DNS/TCP listener for both TUN transports. No OS resolver,
         // no client-provided resolver IP, and no retry through an unrelated exit.

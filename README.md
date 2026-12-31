@@ -1,6 +1,6 @@
 <img src="art/routeproxy.svg" alt="" width="96" height="96">
 
-# RouteProxy · 0.4.0
+# RouteProxy · 0.5.0
 
 One Rust policy shared by a command-line daemon, browser PAC endpoint and Android app. Start on loopback. A PAC file controls cooperating applications only; it does not install a DNS server or guarantee access control.
 
@@ -32,6 +32,12 @@ Linux: choose `RouteProxy-linux-arm64.tar.gz` for 64-bit AArch64 GNU/Linux or `R
 ## WireGuard without system routes
 
 [Configure one or more WireGuard exits](docs/wireguard.md) to carry matching TCP, DNS and SOCKS5 UDP traffic inside RouteProxy. On Android use **Import WireGuard .conf** once per tunnel. Explicit proxy mode does not request the Android VPN slot. Device VPN mode uses one Android VPN for all exits. For overlapping private networks choose separate suffixes and virtual DNS addresses. On desktop keep the profile private (`chmod 600` on Unix); no kernel WireGuard interface, elevated privileges or routing changes are required.
+
+## Domain patterns and Iroh
+
+Android: choose **Route preview → Add a domain rule** for an existing exit. Enter `*.example.org` to match subdomains only, `example.org` for the domain and its subdomains, or enable **Use regular expression** and test a sample hostname. TOML accepts `wildcard = "*.example.org"` or `regex = '^api[0-9]+\.example\.org$'` in a `[[rules]]` entry with `exit = "office"`. First match wins.
+
+For `*.onion`, use a [dedicated local Tor SOCKS5 listener](android/README.md#onion-services). Generic SOCKS5, system DNS, and the Android VPN alone are not substitutes. **Trusted exits · Iroh** explains how to share your public ID, configure a [RouteProxy exit](crates/peer/README.md) and route matching domains through another device.
 
 ## Routing and feeds
 

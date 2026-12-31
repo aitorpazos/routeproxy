@@ -152,6 +152,25 @@ pub extern "system" fn Java_app_routeproxy_Native_preview(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_app_routeproxy_Native_addIroh(
+    env: JNIEnv,
+    _: JObject,
+    text: JString,
+    id: JString,
+    suffix: JString,
+    address: JString,
+) -> jstring {
+    response(env, |env| {
+        profile::pair(
+            &string(env, &text)?,
+            &string(env, &id)?,
+            &string(env, &suffix)?,
+            &string(env, &address)?,
+        )
+    })
+}
+
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_app_routeproxy_Native_peerId(
     env: JNIEnv,
     _: JObject,

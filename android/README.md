@@ -8,12 +8,44 @@ This application uses the same Rust engine as the CLI. RouteProxy does not run a
 
 Open **Guided setup → Choose a provider**. Pick a service, follow its instructions, then name the exit and select the traffic. Use **Review route** to check the destination against the local policy and **Add to editor** to append it. The review does not display keys, overwrite the saved profile or start a connection. Rules are ordered: choose a different destination or adjust earlier rules if the preview reports a conflict. For profiles with required remote PAC feeds, use the advanced editor instead of an offline preview. Save before leaving the app. Stop first when changing providers or switching modes.
 
-- **Orbot:** enable the local SOCKS5 listener. Check its port, normally 9050, using the handshake button. This checks protocol support, not Tor connectivity. Supply a public domain. Use Explicit proxy and an application that sends destination names. DNS packets use Cloudflare DoH through SOCKS5. The wizard is not for onion services or anonymous browsing guarantees. Avoid routing Orbot back into RouteProxy.
-- **/e/OS Advanced Privacy:** enable Hide My IP for RouteProxy. The wizard uses the Android VPN, not an assumed SOCKS port. Domain lookups for the selected route use Cloudflare DoH at 1.1.1.1 through that VPN; this is not the system tracker-blocking resolver. The OS may also send other app traffic over the VPN.
+- **Orbot:** enable the local SOCKS5 listener. Check its port, normally 9050, using the handshake button. This checks protocol support, not Tor connectivity. Supply a public domain. Use Explicit proxy and an application that sends destination names. DNS packets use Cloudflare DoH through SOCKS5. For onion services use the dedicated Tor option below. Avoid routing Orbot back into RouteProxy.
+- **/e/OS Advanced Privacy:** enable Hide My IP for RouteProxy. The public-sites option uses Android VPN. The separate onion option requires a local SOCKS5 listener. Domain lookups for the selected route use Cloudflare DoH at 1.1.1.1 through that VPN; this is not the system tracker-blocking resolver. The OS may also send other app traffic over the VPN.
 - **Tailscale and ZeroTier:** connect the corresponding app and include RouteProxy in its VPN. Enter a remote device IP or the base CIDR of an authorized subnet. Use TCP by numeric IP, not MagicDNS. The wizard does not enroll the device or convert these providers into standalone WireGuard profiles.
 - **Mullvad, Proton VPN, IVPN and Other WireGuard:** generate a configuration on the provider site. Extract one .conf from any ZIP, import it, then choose a domain. Choose the separate Import WireGuard action for CIDRs or more complex setups. These tunnels run inside RouteProxy.
 
-The /e/OS and mesh options require **Explicit proxy**. Only one external provider can be active. Confirm the VPN identity at startup: RouteProxy sees an Android VPN network, not verified provider identity or proof of anonymity. It binds matching TCP connections to that network and stops the session when the VPN disappears or changes. Android-only `android_vpn` exits are not portable CLI rules. Other direct routes remain subject to Android routing, including the active system VPN.
+The /e/OS public-sites and mesh options require **Explicit proxy**. Only one external provider can be active. Confirm the VPN identity at startup: RouteProxy sees an Android VPN network, not verified provider identity or proof of anonymity. It binds matching TCP connections to that network and stops the session when the VPN disappears or changes. Android-only `android_vpn` exits are not portable CLI rules. Other direct routes remain subject to Android routing, including the active system VPN.
+
+## Domain rules
+
+In **Route preview → Add a domain rule**, enter a domain or pattern and the name of an exit already in the profile. A plain `example.org` matches the domain and its subdomains. `*.example.org` matches `one.example.org` and `a.b.example.org`, but not `example.org`. `?` matches one character. Select **Use regular expression** for a Rust regex such as `^api[0-9]+\.example\.org$`; enter `api12.example.org` as the test hostname. Do not wrap regexes in slashes. Matching uses normalized lower-case names. The new rule goes last. Preview checks one sample, not the entire expression. Check earlier rules if another exit wins. Save and restart or apply the profile.
+
+## Onion services
+
+1. Start Hide My IP in /e/OS Advanced Privacy or start Orbot. Confirm the Tor SOCKS5 port for your installation. The default may be 9050, but it can change and not all /e/OS builds expose it to other apps. Do not point the wizard at RouteProxy’s own listener. If no Tor listener is available, the Android VPN alone cannot do hostname forwarding; use a trusted Tor client that exposes SOCKS5.
+2. Open **Guided setup → Choose a provider → /e/OS Advanced Privacy → Tor SOCKS5 · *.onion**. Keep the wildcard, verify the port and use **Check SOCKS5 listener**. A handshake proves SOCKS5, not the server’s identity, Tor connectivity or anonymity. Do not use an untrusted listener.
+3. Review the route, add it to the editor, save and start **Explicit proxy**. Use SOCKS5 with remote hostname resolution (`socks5h`) or HTTP CONNECT. Some applications refuse `.onion` independently of proxy settings. Do not start a second device VPN over an existing system VPN.
+
+```toml
+[exits.eos_tor]
+kind = "tor"
+address = "127.0.0.1:9050"
+dns = "remote"
+
+[[rules]]
+wildcard = "*.onion"
+exit = "eos_tor"
+```
+
+RouteProxy refuses non-Tor routes for onion names. The DNS listener answers locally with NXDOMAIN, not public DNS. On Android, **Device VPN → Virtual DNS addresses** can map a permitted onion hostname to a temporary address for TCP without external resolution; this requires a separate local Tor listener that is not itself routed back into RouteProxy. Real DNS mode cannot do this. The app does not control independent client DNS. These are routing controls, not a substitute for Tor Browser.
+
+## Trusted exits · Iroh
+
+Iroh provides an encrypted connection between RouteProxy devices. Pick a trusted computer that can reach the services you need. It sees matching DNS requests and destinations and can read unencrypted application traffic; keep using HTTPS. Android is the client, not the exit.
+
+1. Under **Trusted exits · Iroh**, choose **My Iroh ID**. Send only this public ID to the operator. They must authorize the phone, destination networks and ports, and set a working DNS/TCP resolver. See the [operator instructions](../crates/peer/README.md#direct-pairing).
+2. Ask the operator for `routeproxy peer-id` from the exit’s service data directory. Verify the full ID independently. Never share `peer.key`.
+3. Choose **Pair an exit**, enter the computer’s public ID, its reachable numeric UDP address (for example `192.0.2.15:35410`) and a domain such as `home.test`. Leave the address blank only if a mapping, shared relay or discovery is already configured. The form never enables discovery.
+4. Review the full ID, trust and add the route, save, then restart. Preview `git.home.test` and test a known allowed service. An offline preview does not contact the exit. Add further patterns with the generated exit name in **Add a domain rule**. If the route is correct but the service fails, check UDP reachability, both IDs, the exit resolver and its access rules.
 
 ## WireGuard
 

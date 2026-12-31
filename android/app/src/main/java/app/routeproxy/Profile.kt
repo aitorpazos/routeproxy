@@ -69,15 +69,4 @@ internal object Profile {
             .onUnmappableCharacter(CodingErrorAction.REPORT).decode(ByteBuffer.wrap(out.toByteArray()))
             .toString().removePrefix("\uFEFF")
     }
-
-    fun withPairedExit(text: String, id: String, suffix: String): String {
-        // Only a public, out-of-band verified ID and a literal DNS suffix are inserted.
-        require(id.matches(Regex("[0-9a-f]{64}")))
-        require(suffix.length in 1..253 && suffix.split('.').all {
-            it.length in 1..63 && it.matches(Regex("[a-z0-9](?:[a-z0-9-]*[a-z0-9])?"))
-        })
-        val name = "peer_${id.take(12)}"
-        return text.trimEnd() + "\n\n[exits.$name]\nkind = \"iroh\"\npeer_id = \"$id\"\ndns = \"peer\"\n" +
-            "\n[[rules]]\nsuffix = \"$suffix\"\nexit = \"$name\"\n"
-    }
 }

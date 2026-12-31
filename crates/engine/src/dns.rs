@@ -86,9 +86,16 @@ fn synthetic(q: &Message, code: ResponseCode, tc: bool) -> Result<Vec<u8>> {
 }
 pub(crate) async fn answer(s: &Snapshot, b: &[u8], udp: bool) -> Result<Vec<u8>> {
     let q = question(b)?;
+    let host = q.queries()[0].name().to_ascii();
+    // Special-use names never reach a cache or resolver, even without a route.
+    if policy::is_onion(&host) {
+        return synthetic(&q, ResponseCode::NXDomain, false);
+    }
     let work = async {
-        let host = q.queries()[0].name().to_ascii();
         let routes = s.policy.dns_routes(&host)?;
+        if routes.iter().any(|e| e.kind == "tor") {
+            return synthetic(&q, ResponseCode::NXDomain, false);
+        }
         // A snapshot pins a single exit and resolver for each deterministic
         // question. Never cache across fallback choices or mask peer loss.
         let cacheable = routes.len() == 1
@@ -244,6 +251,7 @@ pub(crate) fn system_resolver() -> Option<SocketAddr> {
 // A named direct resolver also governs direct target lookups. Resolver hosts
 // themselves are control-plane endpoints, never recursively routed here.
 pub(crate) async fn resolve(s: &Snapshot, e: &Exit, h: &str, p: u16) -> Result<Vec<SocketAddr>> {
+    ensure!(e.kind != "tor" && !policy::is_onion(h), "lookup forbidden");
     if let Ok(ip) = h.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, p)]);
     }

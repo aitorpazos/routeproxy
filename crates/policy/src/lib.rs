@@ -164,6 +164,11 @@ impl Policy {
         );
         let decision = |rule: &str, action: &Action| {
             ensure!(!action.exits.is_empty(), "route denied by {rule}");
+            // Apply after selection, never skip a denied match to try another route.
+            ensure!(
+                !is_onion(&host) || matches!(action.exits.as_slice(), [exit] if exit.kind == "tor"),
+                "route denied: onion requires a dedicated Tor exit"
+            );
             Ok(Decision {
                 host: host.clone(),
                 rule: rule.to_owned(),
@@ -223,6 +228,15 @@ impl Matcher {
             Self::Always => true,
         }
     }
+}
+
+/// Test the final label of a canonical host or ASCII DNS question.
+pub fn is_onion(host: &str) -> bool {
+    host.strip_suffix('.')
+        .unwrap_or(host)
+        .rsplit('.')
+        .next()
+        .is_some_and(|label| label.eq_ignore_ascii_case("onion"))
 }
 
 /// Canonical destination form. This does not resolve any names.

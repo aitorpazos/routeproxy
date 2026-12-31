@@ -6,7 +6,7 @@ import java.net.Socket
 
 internal enum class Provider(val title: String, val id: String, val guide: String, val help: String) {
     ORBOT("Orbot", "orbot", "Start Orbot and wait for Tor to connect. Use its local SOCKS5 listener, not HTTP. Check the port in Orbot; 9050 is a starting point. Leave Orbot’s VPN mode off if you want to use RouteProxy’s device VPN.", "https://orbot.app/"),
-    EOS("/e/OS Advanced Privacy", "eos", "Open Advanced Privacy → Hide My IP. Enable Tor and include RouteProxy in the protected apps. Keep it connected. This uses Android’s VPN slot and may also affect other traffic from RouteProxy. No local SOCKS port is required.", "https://doc.e.foundation/os/apps/advanced-privacy/"),
+    EOS("/e/OS Advanced Privacy", "eos", "Enable Hide My IP in Advanced Privacy. For *.onion you need a Tor SOCKS5 listener exposed to other apps. Enter its confirmed port. If this build does not expose one, use Orbot. For public sites only, you can instead use the active Android VPN.", "https://doc.e.foundation/os/apps/advanced-privacy/"),
     TAILSCALE("Tailscale", "tailscale", "Connect the Tailscale Android app to your tailnet. Allow RouteProxy and copy the destination device’s Tailscale IP. Tailscale uses WireGuard internally, not a standalone .conf export. Use Explicit proxy and keep Tailscale connected.", "https://tailscale.com/docs/install/android"),
     ZEROTIER("ZeroTier", "zerotier", "Join the network in ZeroTier One. Ask its administrator to authorize this device and copy the managed IP of the destination. Use Explicit proxy. ZeroTier is not a WireGuard profile.", "https://docs.zerotier.com/quickstart/"),
     MULLVAD("Mullvad", "mullvad", "Open the WireGuard configuration generator. Select a key for this device, choose a server and download the configuration. Extract a single .conf from any ZIP before importing.", "https://mullvad.net/en/help/wireguard-android"),
@@ -40,32 +40,23 @@ internal object Setup {
         require((width until bits).all { data[it/8].toInt() and (128 shr (it%8)) == 0 }) { "Use the network base for a CIDR, or enter just the device IP." }
         return "${addr.hostAddress}/$width"
     }
-    fun local(text:String, provider:Provider, id:String, host:String, value:String):String {
+    fun local(text:String, provider:Provider, id:String, host:String, value:String, rule:DomainRule = DomainRule.create(host,"",false)):String {
         require(provider == Provider.ORBOT)
-        val domain=suffix(host)
-        return text.trimEnd()+"""
+        return rule.append(text.trimEnd()+"""
 
 [exits.${name(id)}]
 kind = "socks5"
 address = "127.0.0.1:${port(value)}"
 dns = "https://cloudflare-dns.com/dns-query"
-
-[[rules]]
-suffix = "$domain"
-exit = "${name(id)}"
-"""
+""", id)
     }
-    fun privacy(text:String,id:String,host:String):String = text.trimEnd()+"""
+    fun privacy(text:String,id:String,host:String,rule:DomainRule = DomainRule.create(host,"",false)):String = rule.append(text.trimEnd()+"""
 
 [exits.${name(id)}]
 kind = "android_vpn"
 address = "eos"
 dns = "https://1.1.1.1/dns-query"
-
-[[rules]]
-suffix = "${suffix(host)}"
-exit = "${name(id)}"
-"""
+""",id)
     fun mesh(text:String, provider:Provider, id:String, value:String):String {
         require(provider.mesh)
         return text.trimEnd()+"""
@@ -79,6 +70,16 @@ dns = "none"
 cidr = "${network(value)}"
 exit = "${name(id)}"
 """
+    }
+    fun tor(text: String, id: String, rule: DomainRule, value: String): String {
+        val key = name(id)
+        return rule.append(text.trimEnd() + """
+
+[exits.$key]
+kind = "tor"
+address = "127.0.0.1:${port(value)}"
+dns = "remote"
+""", key)
     }
     fun probe(port: Int):Boolean = runCatching {
         Socket(java.net.Proxy.NO_PROXY).use { socket ->

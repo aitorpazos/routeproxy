@@ -54,9 +54,10 @@ class VpnPacketTest {
             val profile = Profile.DEFAULT.replace(Regex("127\\.0\\.0\\.1:(1080|8080|1053|8090)")) {
                 "127.0.0.1:${mapping.getValue(it.groupValues[1])}"
             }.replace("dns = \"system\"", "dns = \"tcp://127.0.0.1:${resolver.localPort}\"")
+            val torProfile = Setup.tor(profile, "eos_tor", DomainRule.create("*.onion", "", false), "9050")
             val dir = context.getDir("vpn-packet-tests", 0).absolutePath
             for (synthetic in listOf(false, true)) {
-                assertEquals("", Native.start(profile, dir, "", true))
+                assertEquals("", Native.start(torProfile, dir, "", true))
                 try {
                     assertTrue(Native.attachTun(-1, synthetic).startsWith("!"))
                     val test = FileDescriptor()
@@ -66,6 +67,11 @@ class VpnPacketTest {
                         ParcelFileDescriptor.dup(adapter).use {
                             assertEquals("", Native.attachTun(it.fd, synthetic))
                         }
+                        val onion = udpQuery(test, "fixture.onion", 900)
+                        if (synthetic) {
+                            assertEquals(0, onion[3].toInt() and 15)
+                            assertEquals(198, onion[onion.size - 4].toInt() and 255)
+                        } else assertEquals(3, onion[3].toInt() and 15)
                         val a = udpQuery(test, "first.test", 901)
                         val b = udpQuery(test, "second.test", 902)
                         if (synthetic) {

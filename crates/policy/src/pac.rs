@@ -1,6 +1,6 @@
 use crate::{
     Action, Matcher, Rule, Source,
-    config::{ApprovedExit, DirectMode, Feed, compile_regex, proxy_token},
+    config::{ApprovedExit, DirectMode, Feed, compile_glob, proxy_token},
 };
 use anyhow::{Context, Result, bail, ensure};
 use regex_automata::{
@@ -171,27 +171,17 @@ impl<'a> Parser<'a> {
             self.expect(",")?;
             let value = self.literal()?;
             self.expect(")")?;
+            ensure!(value.len() <= 253, "PAC suffix or glob too long");
+            if glob {
+                return compile_glob(value).map(Matcher::Regex);
+            }
             ensure!(
-                value.len() <= 253
-                    && value.bytes().all(|b| b.is_ascii_alphanumeric()
-                        || matches!(b, b'.' | b'-')
-                        || (glob && matches!(b, b'*' | b'?'))),
-                "unsupported PAC suffix or glob (allow ASCII host characters and, for glob, '*' and '?')"
+                value
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-')),
+                "unsupported PAC suffix"
             );
-            if !glob {
-                return Ok(Matcher::RawSuffix(value.to_owned()));
-            }
-            let mut pattern = String::from("^");
-            for char in value.chars() {
-                match char {
-                    '*' => pattern.push_str(".*"),
-                    '?' => pattern.push('.'),
-                    '.' => pattern.push_str("\\."),
-                    c => pattern.push(c),
-                }
-            }
-            pattern.push('$');
-            compile_regex(&pattern).map(Matcher::Regex)
+            Ok(Matcher::RawSuffix(value.to_owned()))
         })();
         r.with_context(|| format!("predicate at {}", self.location(pos)))
     }
@@ -291,6 +281,9 @@ fn alternatives(value: &str, feed: &Feed) -> Result<(Action, bool)> {
 }
 
 fn same_dns_boundary(a: &ApprovedExit, b: &ApprovedExit) -> bool {
+    if a.exit.kind == "tor" || b.exit.kind == "tor" {
+        return false; // Tor must stand alone, even for repeated PAC tokens.
+    }
     if a.exit.kind == "android_vpn" || b.exit.kind == "android_vpn" {
         return a.exit.name == b.exit.name && a.exit.kind == b.exit.kind;
     }
@@ -419,6 +412,7 @@ pub(crate) fn emit(
     if (h.charAt(h.length - 1) === ".") h = h.slice(0, -1);
     if (!h || h.length > 253 || /[^a-z0-9.\-]/.test(h)) return proxy;
     var labels = h.split(".");
+    if (labels[labels.length - 1] === "onion") return proxy;
     for (var i = 0; i < labels.length; ++i) {
         var label = labels[i];
         if (!label || label.length > 63 || label.charAt(0) === "-" || label.slice(-1) === "-") return proxy;
@@ -491,6 +485,7 @@ pub(crate) fn emit(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::config::compile_regex;
 
     #[test]
     fn unsupported_javascript_is_not_interpreted() {

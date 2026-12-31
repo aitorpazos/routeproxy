@@ -66,6 +66,154 @@ fn route_normalized_names_by_first_matching_rule_and_ips_by_cidr() {
 }
 
 #[test]
+fn wildcard_and_regex_keep_order_and_match_entire_normalized_hosts() {
+    let text = format!(
+        r#"{PROFILE}
+[[rules]]
+regex = '^guard\.example\.org$'
+exit = "office"
+[[rules]]
+wildcard = "*.EXAMPLE.org."
+exit = "bypass"
+[[rules]]
+wildcard = "db?.test"
+exit = "office"
+"#
+    );
+    let p = Policy::parse(&text).unwrap();
+    for (host, exit) in [
+        ("GUARD.example.org.", "office"),
+        ("a.b.Example.ORG.", "bypass"),
+        ("example.org", "local"),
+        ("x.exampleXorg", "local"),
+        ("x.example.org.test", "local"),
+        ("db1.test", "office"),
+        ("db11.test", "local"),
+    ] {
+        assert_eq!(p.route(host).unwrap()[0].name, exit, "{host}");
+    }
+    // Exercise the actual table emitted for the wildcard skip, not a JS regex.
+    let pac = p.pac();
+    let table = pac
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("if (walk(h, ")?
+                .strip_suffix(")) return \"DIRECT\";")
+        })
+        .unwrap();
+    let rows: Vec<Vec<i16>> = serde_json::from_str(table).unwrap();
+    let matches = |host: &str| {
+        let mut state = 0;
+        for c in host.chars() {
+            let col = "abcdefghijklmnopqrstuvwxyz0123456789-.".find(c).unwrap();
+            state = rows[state as usize][col + 1];
+            if state < 0 {
+                return state == -2;
+            }
+        }
+        rows[state as usize][0] == 1
+    };
+    assert!(matches("a.b.example.org"));
+    assert!(!matches("example.org"));
+    assert!(!matches("a.examplexorg"));
+    assert!(!matches("a.example.org.test"));
+    for bad in ["", "*.a..test", "é.test", "a*b:80", "[a].test", "_*.test"] {
+        assert!(Policy::parse(&text.replace("db?.test", bad)).is_err());
+    }
+    assert!(Policy::parse(&text.replace("wildcard =", "exact='test'\nwildcard =")).is_err());
+}
+
+const TOR: &str = r#"
+[exits.hidden]
+kind = "tor"
+address = "127.0.0.1:9050"
+dns = "remote"
+[[rules]]
+suffix = "onion"
+exit = "hidden"
+"#;
+
+#[test]
+fn onion_never_uses_direct_skip_or_generic_proxy() {
+    for name in ["local", "office", "bypass"] {
+        let text = PROFILE.replace("default = \"local\"", &format!("default = \"{name}\""));
+        for cfg in [
+            text.clone(),
+            format!("{text}\n[[rules]]\nsuffix='onion'\nexit='{name}'"),
+        ] {
+            let p = Policy::parse(&cfg).unwrap();
+            for h in ["onion", "Foo.OnIoN.", "a.b.onion", "a。onion"] {
+                assert!(p.route(h).is_err(), "{h} / {name}");
+            }
+            assert!(p.dns_routes("_srv.FOO.ONION.").is_err());
+            assert_eq!(p.route("notonion").unwrap()[0].name, name);
+            let pac = p.pac();
+            assert!(pac.find("\"onion\"").unwrap() < pac.find("\"DIRECT\"").unwrap());
+        }
+    }
+    let p = Policy::parse(&format!("{PROFILE}{TOR}")).unwrap();
+    let d = p.explain("Foo.ONION.").unwrap();
+    assert_eq!(d.host, "foo.onion");
+    assert!(!d.browser_direct);
+    assert_eq!(d.exits.len(), 1);
+    assert_eq!(d.exits[0].kind, "tor");
+    assert!(!p.pac().contains("9050"));
+}
+
+#[test]
+fn tor_requires_private_loopback_bootstrap_and_remote_dns() {
+    let text = format!("{PROFILE}{TOR}");
+    assert!(Policy::parse(&text.replace("127.0.0.1:9050", "[::1]:9050")).is_ok());
+    for bad in [
+        "localhost",
+        "192.0.2.1",
+        "0.0.0.0",
+        "bad.onion",
+        "127.0.0.1.",
+    ] {
+        assert!(Policy::parse(&text.replace("127.0.0.1:9050", &format!("{bad}:9050"))).is_err());
+    }
+    for bad in [
+        "system",
+        "tcp://127.0.0.1:53",
+        "remote\"\ndns_trust=\"shared",
+    ] {
+        assert!(Policy::parse(&text.replace("remote", bad)).is_err());
+    }
+    assert!(Policy::parse(&PROFILE.replace("192.0.2.10", "proxy.ONION.")).is_err());
+    assert!(Policy::parse(&PROFILE.replace("system", "https://bad.Onion./dns-query")).is_err());
+    assert!(Policy::parse(&format!("{PROFILE}\n[pac]\nadvertise='OnIoN:7890'")).is_err());
+    assert!(Policy::parse(&format!("{PROFILE}\n[peer]\nrelay='https://x.Onion./'")).is_err());
+    assert!(Policy::parse(&text.replace(":9050", ":1080")).is_err());
+    assert!(Policy::parse(&text.replace(":9050", ":0")).is_err());
+}
+
+#[test]
+fn imported_proxy_cannot_bypass_onion_guard_or_add_tor_fallback() {
+    let cfg = format!(
+        r#"{PROFILE}
+[[pac.sources]]
+path = "tests/fixtures/web.pac"
+direct = "skip"
+map = {{ "PROXY web.example:3128" = "office" }}
+"#
+    );
+    let policy = Policy::parse(&cfg).unwrap();
+    assert!(policy.route("other.onion").is_err());
+    assert_eq!(policy.route("other.test").unwrap()[0].name, "office");
+    let cfg = format!(
+        r#"{PROFILE}{TOR}
+[[pac.sources]]
+path = "tests/fixtures/office.pac"
+direct = "skip"
+map = {{ "SOCKS5 office.example:1080" = "hidden", "SOCKS5 backup.example:1080" = "hidden" }}
+"#
+    );
+    assert!(Policy::parse(&cfg).is_err());
+}
+
+#[test]
 fn bad_candidates_leave_previous_policy_usable() {
     let p = Policy::parse(PROFILE).unwrap();
     for candidate in [

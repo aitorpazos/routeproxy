@@ -37,6 +37,23 @@ Documentation addresses are placeholders. For a paired `kind = "iroh"` exit set 
 
 Optional `[auth]` requires both `username` and `password` strings (1–255 UTF-8 bytes each, no colon in username). Supply them through a protected profile, not version control. This selects RFC 1929 on SOCKS5 and HTTP Basic on the proxy, not the parent. Plain HTTP and SOCKS do not encrypt credentials; use loopback or a trusted encrypted transport. Non-loopback HTTP/SOCKS binds require auth. DNS and `GET /proxy.pac` are unauthenticated, loopback only. Loopback does not isolate apps or users.
 
+## Tor
+
+Point a dedicated exit at an independently managed, trusted Tor SOCKS listener. RouteProxy does not start Tor or verify the listener's identity.
+
+```toml
+[exits.hidden]
+kind = "tor"
+address = "127.0.0.1:9050"
+dns = "remote"
+
+[[rules]]
+suffix = "onion"
+exit = "hidden"
+```
+
+Use a numeric loopback address and place this rule before broader matches. Send the hostname in HTTP CONNECT or SOCKS5 CONNECT rather than resolving it first. Tor uses TCP only, with no proxy alternatives or direct fallback. Raw DNS questions for `onion`, its subdomains, and other names routed to Tor receive local NXDOMAIN. These controls cover traffic handled by RouteProxy, not independent browser or OS DNS.
+
 ## WireGuard
 
 See [WireGuard exits](../../docs/wireguard.md). Each named exit has a lazy, independent userspace stack. Only the configured outer endpoint is bootstrapped by the host. A policy reload shares unchanged tunnel instances; network changes require reconnecting to refresh the endpoint. WireGuard routes skip the DNS cache.

@@ -65,6 +65,7 @@ pub(crate) async fn dial(
     port: u16,
     absolute: bool,
 ) -> Result<Pipe> {
+    ensure!(e.kind == "tor" || !policy::is_onion(host), "Tor required");
     match e.kind.as_str() {
         #[cfg(target_os = "android")]
         "android_vpn" => Ok(Box::new(crate::companion::connect(host, port).await?)),
@@ -76,9 +77,9 @@ pub(crate) async fn dial(
                 .connect(e.peer_id.as_deref().context("missing peer")?, host, port)
                 .await?,
         )),
-        "socks5" | "http" => {
+        "socks5" | "tor" | "http" => {
             let mut t = TcpStream::connect(e.address.as_deref().context("missing proxy")?).await?;
-            if e.kind == "socks5" {
+            if e.kind != "http" {
                 crate::socks::upstream(&mut t, 1, host, port).await?;
             } else if !absolute {
                 let a = authority(host, port);

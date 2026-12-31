@@ -137,6 +137,15 @@ impl Running {
         self.current.send_replace(next);
         Ok(())
     }
+    /// The VPN adapter may synthesize a local address only for a dedicated Tor route.
+    /// TCP still passes through policy again when the client connects.
+    pub fn is_tor_route(&self, host: &str) -> bool {
+        self.current
+            .borrow()
+            .policy
+            .route(host)
+            .is_ok_and(|routes| matches!(routes.as_slice(), [exit] if exit.kind == "tor"))
+    }
     pub fn stats(&self) -> String {
         format!(
             "generation={} requests={} errors={}",

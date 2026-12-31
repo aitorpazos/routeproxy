@@ -18,7 +18,7 @@ internal class WireGuardImport private constructor(
     // Only fixed diagnostics (and parser line numbers) may be displayed to the user.
     class Failure internal constructor(message: String) : IllegalArgumentException(message)
 
-    fun appendTo(profile: String, exitName: String, domain: String, networks: String): String {
+    fun appendTo(profile: String, exitName: String, domain: String, networks: String, pattern: DomainRule? = null): String {
         val name = exitName.trim()
         if (!exitId.matches(name) || name == "deny") {
             throw Failure("Use an exit name of 1–64 letters, digits, hyphens or underscores, other than ‘deny’.")
@@ -30,7 +30,7 @@ internal class WireGuardImport private constructor(
         val cidrs = if (networks.isBlank()) emptyList() else commaList(networks).map {
             cidr(it) ?: throw Failure("Enter comma-separated IPv4 or IPv6 CIDRs, such as 10.1.0.0/16.")
         }
-        if (suffix.isEmpty() && cidrs.isEmpty()) throw Failure("Enter a DNS suffix, a destination CIDR, or both.")
+        if (pattern == null && suffix.isEmpty() && cidrs.isEmpty()) throw Failure("Enter a DNS suffix, a destination CIDR, or both.")
 
         // Every interpolated value is validated as a literal before reaching this point.
         // Append rather than rewriting the user's TOML; native validation catches collisions
@@ -47,6 +47,7 @@ internal class WireGuardImport private constructor(
             presharedKey?.let { appendLine("preshared_key = \"$it\"") }
             keepalive?.let { appendLine("persistent_keepalive = $it") }
             mtu?.let { appendLine("mtu = $it") }
+            if (pattern != null) append(pattern.append("", name))
             if (suffix.isNotEmpty()) append("\n[[rules]]\nsuffix = \"$suffix\"\nexit = \"$name\"\n")
             cidrs.forEach { append("\n[[rules]]\ncidr = \"$it\"\nexit = \"$name\"\n") }
         }
