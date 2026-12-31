@@ -46,7 +46,14 @@ jobs:
         working-directory: dist
         run: |
           set -euo pipefail
-          files=(RouteProxy-{linux-x64,macos-arm64}.tar.gz RouteProxy-windows-x64.zip RouteProxy-{arm64-v8a,x86_64,universal}-preview.apk)
+          files=(
+            RouteProxy-linux-x64.tar.gz
+            RouteProxy-linux-arm64.tar.gz
+            RouteProxy-linux-armv7.tar.gz
+            RouteProxy-macos-arm64.tar.gz
+            RouteProxy-windows-x64.zip
+            RouteProxy-{arm64-v8a,x86_64,universal}-preview.apk
+          )
           for f in "${files[@]}"; do test -s "$f"; done
           for f in *.tar.gz; do tar tzf "$f" | grep -Fx routeproxy; done
           for f in *.zip *.apk; do unzip -tq "$f"; done

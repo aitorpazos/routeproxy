@@ -86,6 +86,38 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  linux-arm:
+    name: linux-${{ matrix.arch }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: arm64
+            target: aarch64-unknown-linux-gnu
+            packages: gcc-aarch64-linux-gnu libc6-dev-arm64-cross
+          - arch: armv7
+            target: armv7-unknown-linux-gnueabihf
+            packages: gcc-arm-linux-gnueabihf libc6-dev-armhf-cross
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install pinned Rust, cross GCC and QEMU
+        run: |
+          rustup toolchain install "$RUSTUP_TOOLCHAIN" --profile minimal --target '${{ matrix.target }}'
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends file qemu-user ${{ matrix.packages }}
+      - name: Cross-build and test packaged CLI under QEMU
+        run: bash packaging/linux-arm/build.sh '${{ matrix.arch }}'
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-linux-${{ matrix.arch }}
+          path: dist/RouteProxy-linux-${{ matrix.arch }}.tar.gz
+          if-no-files-found: error
+          retention-days: 7
+
   android:
     name: Android ARM64 and x86_64
     runs-on: ubuntu-24.04
