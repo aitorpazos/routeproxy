@@ -109,6 +109,22 @@ pub extern "system" fn Java_app_routeproxy_Native_validate(
 }
 
 #[unsafe(no_mangle)]
+pub extern "system" fn Java_app_routeproxy_Native_companionName(
+    env: JNIEnv,
+    _: JObject,
+    text: JString,
+) -> jstring {
+    response(env, |env| profile::companion_name(&string(env, &text)?))
+}
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_routeproxy_Native_externalNetwork(
+    _: JNIEnv,
+    _: JObject,
+    handle: jni::sys::jlong,
+) {
+    engine::companion::set_network(handle as u64);
+}
+#[unsafe(no_mangle)]
 pub extern "system" fn Java_app_routeproxy_Native_preview(
     env: JNIEnv,
     _: JObject,

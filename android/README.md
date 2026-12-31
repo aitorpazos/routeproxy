@@ -4,6 +4,17 @@
 
 This application uses the same Rust engine as the CLI. RouteProxy does not run a separate executable. Android 11 (API 30) or newer; build arm64-v8a and x86_64 APKs and a universal APK containing both libraries. The app does not act as a peer exit.
 
+## Guided setup
+
+Open **Guided setup → Choose a provider**. Pick a service, follow its instructions, then name the exit and select the traffic. Use **Review route** to check the destination against the local policy and **Add to editor** to append it. The review does not display keys, overwrite the saved profile or start a connection. Rules are ordered: choose a different destination or adjust earlier rules if the preview reports a conflict. For profiles with required remote PAC feeds, use the advanced editor instead of an offline preview. Save before leaving the app. Stop first when changing providers or switching modes.
+
+- **Orbot:** enable the local SOCKS5 listener. Check its port, normally 9050, using the handshake button. This checks protocol support, not Tor connectivity. Supply a public domain. Use Explicit proxy and an application that sends destination names. DNS packets use Cloudflare DoH through SOCKS5. The wizard is not for onion services or anonymous browsing guarantees. Avoid routing Orbot back into RouteProxy.
+- **/e/OS Advanced Privacy:** enable Hide My IP for RouteProxy. The wizard uses the Android VPN, not an assumed SOCKS port. Domain lookups for the selected route use Cloudflare DoH at 1.1.1.1 through that VPN; this is not the system tracker-blocking resolver. The OS may also send other app traffic over the VPN.
+- **Tailscale and ZeroTier:** connect the corresponding app and include RouteProxy in its VPN. Enter a remote device IP or the base CIDR of an authorized subnet. Use TCP by numeric IP, not MagicDNS. The wizard does not enroll the device or convert these providers into standalone WireGuard profiles.
+- **Mullvad, Proton VPN, IVPN and Other WireGuard:** generate a configuration on the provider site. Extract one .conf from any ZIP, import it, then choose a domain. Choose the separate Import WireGuard action for CIDRs or more complex setups. These tunnels run inside RouteProxy.
+
+The /e/OS and mesh options require **Explicit proxy**. Only one external provider can be active. Confirm the VPN identity at startup: RouteProxy sees an Android VPN network, not verified provider identity or proof of anonymity. It binds matching TCP connections to that network and stops the session when the VPN disappears or changes. Android-only `android_vpn` exits are not portable CLI rules. Other direct routes remain subject to Android routing, including the active system VPN.
+
 ## WireGuard
 
 Choose **Import WireGuard .conf**, select a single-peer profile, and supply a new exit name plus a domain suffix or destination CIDRs. Validate and add, repeat for each tunnel, then save and start. **Explicit proxy** leaves Android’s VPN slot alone; **Device VPN** uses one slot and can still use multiple WireGuard exits. Prefer virtual DNS for overlapping networks. [Examples, supported fields and key storage](../docs/wireguard.md).

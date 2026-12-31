@@ -17,7 +17,13 @@ import android.os.Looper
 import java.util.concurrent.Executors
 
 internal enum class RoutingMode(val label: String) { PROXY("Explicit proxy"), VPN("Device VPN") }
-internal data class StartRequest(val mode: RoutingMode, val text: String, val synthetic: Boolean)
+internal class StartRequest(val mode: RoutingMode, val text: String, val synthetic: Boolean, var confirmedVpn: Network? = null)
+
+internal fun activeVpn(context: Context): Network? {
+    val cm = context.getSystemService(ConnectivityManager::class.java) ?: return null
+    val active = cm.activeNetwork ?: return null
+    return active.takeIf { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
+}
 internal data class RoutingStatus(val title: String = "Stopped", val detail: String = "No routing session is active.", val active: Boolean = false)
 
 internal const val START = "app.routeproxy.START"
@@ -89,6 +95,17 @@ internal class RoutingSession(
         main.removeCallbacks(recover)
         if (running) main.postDelayed(recover, 800)
     }
+    private var boundVpn: Network? = null
+    private var companionName = ""
+    private val vpnWatcher = object : ConnectivityManager.NetworkCallback() {
+        override fun onLost(network: Network) { if (network == boundVpn) disconnected() }
+        override fun onAvailable(network: Network) { if (network != boundVpn) disconnected() }
+        private fun disconnected() {
+            if (closing) return
+            Native.externalNetwork(0)
+            finish("The selected VPN changed. Reconnect it and confirm again.")
+        }
+    }
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) {
             underlying.remove(network)
@@ -122,6 +139,16 @@ internal class RoutingSession(
         try {
             notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Routing session", NotificationManager.IMPORTANCE_LOW))
             service.startForeground(NOTIFICATION, notification("Starting ${mode.label.lowercase()}"))
+            companionName = Native.requireSuccess(Native.companionName(request.text))
+            if (companionName.isNotEmpty()) {
+                val confirmed = request.confirmedVpn
+                if (confirmed == null || request.mode != RoutingMode.PROXY || activeVpn(service) != confirmed) {
+                    finish("The confirmed VPN is not active. Reconnect and retry."); return
+                }
+                boundVpn = confirmed
+                connectivity.registerDefaultNetworkCallback(vpnWatcher, main)
+                Native.externalNetwork(confirmed.networkHandle)
+            }
             latestNetwork = connectivity.activeNetwork
             latestResolver = underlyingResolver(latestNetwork?.let { connectivity.getLinkProperties(it) })
             val requestNetwork = NetworkRequest.Builder()
@@ -219,6 +246,9 @@ internal class RoutingSession(
             var applied = false
             val result = runCatching {
                 if (canceled) throw NativeFailure("Routing is stopping.")
+                if (Native.requireSuccess(Native.companionName(text)) != companionName) {
+                    throw NativeFailure("Stop and restart to confirm a different VPN provider.")
+                }
                 Native.requireSuccess(Native.reload(text))
                 applied = true
                 Profile.save(service, text)
@@ -242,6 +272,11 @@ internal class RoutingSession(
         canceled = true
         main.removeCallbacks(tick)
         main.removeCallbacks(recover)
+        if (boundVpn != null) {
+            Native.externalNetwork(0)
+            runCatching { connectivity.unregisterNetworkCallback(vpnWatcher) }
+            boundVpn = null
+        }
         if (registered) runCatching { connectivity.unregisterNetworkCallback(callback) }
         if (RoutingState.session === this) publish("Stopping", "Closing local listeners and traffic flows…")
         worker.execute {

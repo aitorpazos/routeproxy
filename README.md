@@ -1,6 +1,6 @@
 <img src="art/routeproxy.svg" alt="" width="96" height="96">
 
-# RouteProxy · 0.2.0 preview
+# RouteProxy · 0.3.0 preview
 
 One Rust policy shared by a command-line daemon, browser PAC endpoint and Android app. Start on loopback. A PAC file controls cooperating applications only; it does not install a DNS server or guarantee access control.
 
@@ -22,6 +22,12 @@ The starter profile uses local internet access, bypasses `printer.test` in the P
 - Raw DNS: UDP or TCP `127.0.0.1:1053`. Test with `./routeproxy resolve example.org --config examples/routeproxy.toml`. Use an explicit upstream resolver if system nameservers are unavailable. Do not configure a DNS loop.
 
 The daemon watches the profile. A rejected reload preserves the last valid configuration; on Unix send SIGHUP to refresh immediately. Restart when changing listeners, peer ACLs or identity. `peer-id --data-dir DIR` prints only the public identity. Keep DIR private; never share its contents. `pac export` prints the generated PAC. `upstreams status` probes configured proxy TCP ports; this is not full upstream authentication or a peer connectivity test. `explain` is offline and requires local PAC inputs; `check` loads feeds, not listeners or peer services.
+
+## Guided setup and Linux ARM
+
+Android: choose **Guided setup → Choose a provider** for Orbot, /e/OS Advanced Privacy, Tailscale, ZeroTier, Mullvad, Proton VPN, IVPN or another WireGuard file. Read the [mode and DNS requirements](android/README.md#guided-setup) before adding a route. The wizard adds rules to the editor; nothing connects until you start or apply.
+
+Linux: choose `RouteProxy-linux-arm64.tar.gz` for 64-bit AArch64 GNU/Linux or `RouteProxy-linux-armv7.tar.gz` for 32-bit ARMv7 hard-float GNU/Linux. Match your installed OS, not just the processor. Both require glibc. See [cross-build and QEMU checks](packaging/linux-arm/README.md).
 
 ## WireGuard without system routes
 
@@ -50,4 +56,4 @@ Run `cargo fmt --all -- --check`, `cargo clippy --locked --workspace --all-targe
 
 [CI](../../actions/workflows/ci.yml) runs on pushes to `main`, pull requests and manual dispatch. The Linux job runs formatting, Clippy, workspace tests and live CLI tests. Native macOS ARM64 and Windows x64 jobs build and exercise the CLI. Android builds both Rust ABIs and compiles the instrumentation suite; compilation is not a device test. Gradle can fetch dependencies in CI via `ROUTEPROXY_FETCH_GRADLE=1`; local builds remain offline by default. Pull requests do not receive a release signing key.
 
-[Release](../../actions/workflows/release.yml) can be dispatched manually on `main` for a **dry run**. Download `release-bundle` from the run and verify it using `sha256sum -c SHA256SUMS.txt`. Manual runs never publish. To prepare a release, update the CLI version, Android versionName and Android versionCode, merge to `main`, and push a matching `vMAJOR.MINOR.PATCH` tag. The workflow checks the tagged revision is on main, reruns CI and collects Linux, macOS, Windows, ARM64, x86_64 and universal Android packages with checksums. Only the tag-triggered final job can create a **draft prerelease**; publication is manual. Android preview certificates are generated per run and discarded. Do not rely on them for upgrades. Desktop archives are unsigned; macOS builds are not notarized.
+[Release](../../actions/workflows/release.yml) can be dispatched manually on `main` for a **dry run**. Download `release-bundle` from the run and verify it using `sha256sum -c SHA256SUMS.txt`. Manual runs never publish. To prepare a release, update the CLI version, Android versionName and Android versionCode, merge to `main`, and push a matching `vMAJOR.MINOR.PATCH` tag. The workflow checks the tagged revision is on main, reruns CI and collects Linux x64, ARM64 and ARMv7, macOS, Windows, ARM64, x86_64 and universal Android packages with checksums. Only the tag-triggered final job can create a **draft prerelease**; publication is manual. Android preview certificates are generated per run and discarded. Do not rely on them for upgrades. Desktop archives are unsigned; macOS builds are not notarized.

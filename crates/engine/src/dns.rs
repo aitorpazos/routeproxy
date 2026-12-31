@@ -136,6 +136,8 @@ async fn exchange(s: &Snapshot, e: &Exit, q: &Message, b: &[u8]) -> Result<Vec<u
             .await?
             .dns(e.peer_id.as_deref().context("missing peer")?, b)
             .await?
+    } else if e.kind == "android_vpn" && e.dns == "none" {
+        bail!("VPN exit requires a numeric destination")
     } else if e.dns.starts_with("https://") {
         doh(s, e, b).await?
     } else {
@@ -244,6 +246,9 @@ pub(crate) fn system_resolver() -> Option<SocketAddr> {
 pub(crate) async fn resolve(s: &Snapshot, e: &Exit, h: &str, p: u16) -> Result<Vec<SocketAddr>> {
     if let Ok(ip) = h.parse::<IpAddr>() {
         return Ok(vec![SocketAddr::new(ip, p)]);
+    }
+    if e.kind == "android_vpn" && e.dns == "none" {
+        bail!("use the device IP for mesh exits")
     }
     if e.dns == "system" {
         return Ok(tokio::net::lookup_host((h, p)).await?.take(32).collect());

@@ -42,6 +42,7 @@ pub fn validate(text: &str) -> Result<Offline> {
             );
         }
     }
+    companion(&raw)?;
     let mut has_feeds = false;
     let mut advertised = None;
     if let Some(pac) = raw.get_mut("pac").and_then(Value::as_table_mut) {
@@ -118,8 +119,34 @@ pub fn validate(text: &str) -> Result<Offline> {
     })
 }
 
+pub fn companion(raw: &Value) -> Result<String> {
+    let mut selected = String::new();
+    if let Some(exits) = raw.get("exits").and_then(Value::as_table) {
+        for (_, v) in exits {
+            if v.get("kind").and_then(Value::as_str) == Some("android_vpn") {
+                let provider = v.get("address").and_then(Value::as_str).unwrap_or_default();
+                ensure!(
+                    matches!(provider, "tailscale" | "zerotier" | "eos")
+                        && (selected.is_empty() || selected == provider),
+                    "Use only one external VPN provider per profile."
+                );
+                selected = provider.into();
+            }
+        }
+    }
+    Ok(selected)
+}
+pub fn companion_name(text: &str) -> Result<String> {
+    companion(&parse(text)?)
+}
 pub fn effective(text: &str, resolver: &str, vpn: bool) -> Result<String> {
     let mut raw = parse(text)?;
+    if !companion(&raw)?.is_empty() {
+        ensure!(
+            !vpn && engine::companion::available(),
+            "Stop RouteProxy, connect the external VPN and start in Explicit proxy mode."
+        );
+    }
     let Some(exits) = raw.get_mut("exits").and_then(Value::as_table_mut) else {
         return Ok(text.to_owned());
     };

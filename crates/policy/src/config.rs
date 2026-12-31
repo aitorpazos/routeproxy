@@ -480,6 +480,23 @@ fn validate_exit(
         ensure!(valid_key(trust), "invalid DNS trust identifier");
     }
     let (address, dns) = match value.kind.as_str() {
+        #[cfg(target_os = "android")]
+        "android_vpn" => {
+            ensure!(
+                matches!(
+                    value.address.as_deref(),
+                    Some("tailscale" | "zerotier" | "eos")
+                ) && (if value.address.as_deref() == Some("eos") {
+                    value.dns == "https://1.1.1.1/dns-query"
+                } else {
+                    value.dns == "none"
+                }) && value.dns_trust.is_none()
+                    && value.pac.is_none()
+                    && value.peer_id.is_none(),
+                "invalid Android companion VPN exit"
+            );
+            (value.address, value.dns)
+        }
         "wireguard" => {
             ensure!(
                 value.address.is_none()

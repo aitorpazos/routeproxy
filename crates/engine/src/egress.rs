@@ -31,6 +31,18 @@ pub(crate) async fn connect(
     for e in routes {
         let absolute = forward && e.kind == "http";
         let attempt = async {
+            #[cfg(target_os = "android")]
+            if e.kind == "android_vpn" {
+                let mut targets = crate::dns::resolve(s, &e, host, port).await?;
+                for target in targets.drain(..) {
+                    if let Ok(stream) =
+                        crate::companion::connect(&target.ip().to_string(), target.port()).await
+                    {
+                        return Ok(Box::new(stream) as Pipe);
+                    }
+                }
+                bail!("no reachable VPN address")
+            }
             if e.kind == "wireguard" {
                 return s.wg_connect(&e, host, port).await;
             }
@@ -54,6 +66,8 @@ pub(crate) async fn dial(
     absolute: bool,
 ) -> Result<Pipe> {
     match e.kind.as_str() {
+        #[cfg(target_os = "android")]
+        "android_vpn" => Ok(Box::new(crate::companion::connect(host, port).await?)),
         "wireguard" => s.wg_tcp(e, SocketAddr::new(host.parse()?, port)).await,
         "direct" => Ok(Box::new(TcpStream::connect((host, port)).await?)),
         "iroh" => Ok(Box::new(

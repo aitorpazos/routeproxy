@@ -54,11 +54,13 @@ class MainActivity : Activity() {
     private lateinit var stop: Button
     private lateinit var reconnect: Button
     private lateinit var apply: Button
+    private var guidedProvider: Provider? = null
     private var vpnConsentRequest: StartRequest? = null
     private val observer: (RoutingStatus) -> Unit = ::renderState
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        guidedProvider = Provider.entries.find { it.name == savedInstanceState?.getString("setup") }
         // Profile TOML may contain private endpoints and keys. Do not retain it in screenshots,
         // the Recents preview, saved view state, or an Intent.
         window.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
@@ -97,6 +99,9 @@ class MainActivity : Activity() {
         stop = button(actions, "Stop") { RoutingState.session?.stop() }
         reconnect = button(state, "Retry network") { RoutingState.session?.reconnect() }
 
+        val setup = card("Guided setup")
+        setup.addView(label("Add Tor, a private network or a WireGuard provider without writing TOML.", 14, muted))
+        button(setup, "Choose a provider", accent = true) { providers() }
         val mode = card("Routing mode")
         val modes = RadioGroup(this)
         proxyMode = option("Explicit proxy")
@@ -194,6 +199,7 @@ class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("setup", guidedProvider?.name)
         outState.putBoolean("vpn", vpnMode.isChecked)
         outState.putBoolean("real", realDns.isChecked)
         super.onSaveInstanceState(outState)
@@ -222,9 +228,24 @@ class MainActivity : Activity() {
     private fun prepareStart() {
         if (RoutingState.session != null || RoutingState.pending != null || vpnConsentRequest != null) return
         val req = StartRequest(if (vpnMode.isChecked) RoutingMode.VPN else RoutingMode.PROXY, editor.text.toString(), virtualDns.isChecked)
-        backgroundWork("Invalid profile.", { Native.requireSuccess(Native.validate(req.text)) }) {
+        backgroundWork("Invalid profile.", {
+            Native.requireSuccess(Native.validate(req.text))
+            Native.requireSuccess(Native.companionName(req.text))
+        }) { companion ->
             if (RoutingState.session != null || RoutingState.pending != null || vpnConsentRequest != null || isFinishing) return@backgroundWork
-            if (req.mode != RoutingMode.VPN) launch(req)
+            if (companion.isNotEmpty()) {
+                val provider = Provider.entries.first { it.id == companion }
+                if (req.mode == RoutingMode.VPN) { note("Use Explicit proxy. Device VPN would replace ${provider.title}."); return@backgroundWork }
+                val network = activeVpn(this)
+                if (network == null) { note("Connect ${provider.title} and include RouteProxy, then press Start."); return@backgroundWork }
+                AlertDialog.Builder(this).setTitle("Confirm ${provider.title}")
+                    .setMessage("Android reports an active VPN but cannot confirm the provider here. Verify it is ${provider.title} and permits the selected IP ranges. Stop if unsure.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Use this VPN") { _, _ ->
+                        if (network == activeVpn(this) && RoutingState.session == null && RoutingState.pending == null) {
+                            req.confirmedVpn = network; launch(req)
+                        } else note("Network changed. Please start again.")
+                    }.show()
+            } else if (req.mode != RoutingMode.VPN) launch(req)
             else try {
                 val consent = VpnService.prepare(this)
                 if (consent == null) launch(req)
@@ -286,12 +307,156 @@ class MainActivity : Activity() {
                     note("Imported into the editor. Validate and save to keep this profile.")
                 }
             }
+            105 -> {
+                val provider = guidedProvider ?: Provider.CUSTOM
+                guidedProvider = null
+                val uri = data?.data
+                if (resultCode != RESULT_OK || uri == null) guide(provider)
+                else backgroundWork("Cannot read the selected configuration.", {
+                    WireGuardImport.parse(Profile.import(this, uri))
+                }, failed = { guide(provider, (it as? WireGuardImport.Failure)?.message ?: "Choose a readable UTF-8 .conf, not a ZIP.") }) {
+                    configure(provider, it)
+                }
+            }
             104 -> if (resultCode == RESULT_OK) data?.data?.let { uri ->
                 val fallback = "Could not read the file. Use a UTF-8 WireGuard .conf up to 256 KiB."
                 backgroundWork(fallback, { WireGuardImport.parse(Profile.import(this, uri)) }, failed = {
                     wireGuardNote((it as? WireGuardImport.Failure)?.message ?: fallback)
                 }, done = ::mapWireGuardExit)
             }
+        }
+    }
+
+    private fun step(title: String, subtitle: String, setup: (LinearLayout, AlertDialog) -> Unit) {
+        val body = stack().apply {
+            setPadding(dp(20), dp(12), dp(20), dp(18))
+            addView(label(subtitle, 13, primary, true).apply { isAccessibilityHeading = true })
+        }
+        val dialog = AlertDialog.Builder(this).setTitle(title)
+            .setView(ScrollView(this).apply { addView(body) }).setNegativeButton("Cancel", null).create()
+        dialog.window?.addFlags(WindowManager.LayoutParams.FLAG_SECURE)
+        setup(body, dialog)
+        dialog.show()
+    }
+
+    private fun providers() = step("Choose a provider", "1 of 3   •   CONNECTION") { body, dialog ->
+        for (p in Provider.entries) {
+            val group = when (p) {
+                Provider.ORBOT -> "Tor privacy"
+                Provider.TAILSCALE -> "Private networks · external app"
+                Provider.MULLVAD -> "WireGuard · import a file"
+                else -> null
+            }
+            if (group != null) body.addView(label(group, 15, muted, true).apply { setPadding(0, dp(16), 0, dp(4)) })
+            button(body, p.title) { dialog.dismiss(); guide(p) }
+        }
+    }
+
+    private fun guide(p: Provider, error: String? = null) {
+        step(p.title, "2 of 3   •   PREPARE") { body, dialog ->
+            body.addView(label(p.guide, 16, ink))
+            val advice = when {
+                p.external -> "Explicit proxy only. Android must show this VPN as active for RouteProxy. You will confirm it at start. Only one external VPN provider can be active."
+                p == Provider.ORBOT -> "Use Explicit proxy and hostname-aware clients. The check tests the SOCKS5 handshake only, not anonymity or Tor connectivity. Do not select Orbot for capture in a second VPN."
+                else -> "Use a single-peer file with a numeric DNS server included in AllowedIPs. The file contains private keys. It stays on this device."
+            }
+            body.addView(label(advice, 14, muted))
+            if (error != null) body.addView(label(error, 15, Color.rgb(255,182,155)))
+            button(body, "Open provider guide ↗") {
+                runCatching { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse(p.help))) }
+                    .onFailure { body.addView(label("No browser available.",14,muted)) }
+            }
+            val file = !p.tor && !p.mesh
+            button(body, if (file) "Choose .conf file" else "Configure route", true) {
+                dialog.dismiss()
+                if (file) {
+                    guidedProvider = p
+                    openDocument(105) { guidedProvider = null; guide(p,it) }
+                } else configure(p, null)
+            }
+            button(body, "Back to providers") { dialog.dismiss(); providers() }
+        }
+    }
+
+    private fun configure(p: Provider, wg: WireGuardImport?) {
+        step(p.title, "3 of 3   •   ROUTE") { body, dialog ->
+            fun input(caption: String, placeholder: String, initial: String = ""): EditText {
+                val field = field(placeholder, 255).apply { id = View.generateViewId(); setText(initial) }
+                body.addView(label(caption, 14, muted, true).apply { labelFor = field.id })
+                body.addView(field)
+                return field
+            }
+            val id = input("Exit name", "Choose a unique name", p.id)
+            val destination = if (p.mesh) input("Device IP or network CIDR", if (p==Provider.TAILSCALE) "100.80.20.5" else "10.20.0.5")
+                else input("Domain and subdomains", "example.org")
+            val port = if (p==Provider.ORBOT) input("Local SOCKS5 port", "From Orbot", "9050").apply { inputType=InputType.TYPE_CLASS_NUMBER } else null
+            val detail = when {
+                p.mesh -> "TCP by IP only. Use the remote device’s address, not your phone’s. No MagicDNS, network ID or account key is required."
+                p.tor -> "Use a public domain. Raw DNS uses Cloudflare DoH through this route. This wizard does not configure onion services."
+                else -> "Enter a domain to route through this tunnel. Other domains keep their existing routes."
+            }
+            body.addView(label(detail,14,muted))
+            val feedback = label("",15,primary).apply { accessibilityLiveRegion=View.ACCESSIBILITY_LIVE_REGION_POLITE }
+            body.addView(feedback)
+            fun showError(message:String) { feedback.text=message;feedback.announceForAccessibility(message) }
+            if (port != null) button(body,"Check SOCKS5 listener") {
+                val n=runCatching { Setup.port(port.text.toString()) }.getOrNull()
+                if(n==null) showError("Use a port between 1 and 65535.") else {
+                    feedback.text="Checking 127.0.0.1:$n…"
+                    backgroundWork("Check failed.", { Setup.probe(n) }) { ok ->
+                        if(dialog.isShowing) showError(if(ok) "SOCKS5 answered on port $n. Confirm Orbot is connected." else "No SOCKS5 reply on $n. Start Orbot and check the port.")
+                    }
+                }
+            }
+            val review=button(body,"Review route",true) {}
+            review.setOnClickListener {
+                val current=editor.text.toString()
+                val name=id.text.toString().trim()
+                val dest=destination.text.toString().trim()
+                val target=dest.substringBefore('/')
+                val candidate=try {
+                    Setup.name(name)
+                    if (!p.mesh) {
+                        val domain=Setup.suffix(dest)
+                        require(!p.tor || (domain!="onion" && !domain.endsWith(".onion"))) { "Choose a public domain, not an onion service." }
+                    }
+                    when {
+                        p.mesh -> Setup.mesh(current,p,name,dest)
+                        p==Provider.ORBOT -> Setup.local(current,p,name,dest,port!!.text.toString())
+                        p==Provider.EOS -> Setup.privacy(current,name,dest)
+                        else -> checkNotNull(wg).appendTo(current,name,dest,"")
+                    }
+                } catch (e:IllegalArgumentException) { showError(e.message ?: "Check your route.");return@setOnClickListener }
+                review.isEnabled=false
+                feedback.text="Validating locally…"
+                backgroundWork("Profile rejected.", {
+                    Native.requireSuccess(Native.validate(candidate))
+                    Native.preview(candidate,if (p.mesh) target else Setup.suffix(dest))
+                }, failed={
+                    review.isEnabled=true
+                    showError("Check for a duplicate name, a conflicting VPN, a port loop or invalid settings in your current profile.")
+                }) { route ->
+                    review.isEnabled=true
+                    if(!dialog.isShowing) return@backgroundWork
+                    if(route!=name) {
+                        showError(if(route.startsWith("!")) "Cannot confirm the route offline. Check for an earlier deny rule or required PAC feeds." else "An earlier rule routes this destination to $route. Choose another destination or edit the rule order.")
+                        return@backgroundWork
+                    }
+                    val mode=if (p.external || p==Provider.ORBOT) "Explicit proxy" else "Current routing mode"
+                    val check=if(p.external) "\n\n" + if(activeVpn(this)==null) "No external VPN detected yet. Connect ${p.title} before starting." else "VPN detected. Verify the provider at start." else ""
+                    AlertDialog.Builder(this).setTitle("Review ${p.title}")
+                        .setMessage("$dest → $name\n$mode\n\nAdds a rule after your current rules. Other traffic is unchanged by this rule. This only edits the profile; save it or apply it separately.$check")
+                        .setNegativeButton("Edit",null).setPositiveButton("Add to editor") { _, _ ->
+                            if(editor.text.toString()!=current) { showError("Profile changed. Review again.");return@setPositiveButton }
+                            editor.setText(candidate)
+                            if ((p.external || p==Provider.ORBOT) && proxyMode.isEnabled) proxyMode.isChecked=true
+                            dialog.dismiss()
+                            note("Added $name. Save the profile, then ${if(p.external || p==Provider.ORBOT) "start in Explicit proxy mode" else "start or apply"}.")
+                            message.requestRectangleOnScreen(android.graphics.Rect(0,0,message.width,message.height))
+                        }.show()
+                }
+            }
+            button(body,"Back to instructions") { dialog.dismiss();guide(p) }
         }
     }
 

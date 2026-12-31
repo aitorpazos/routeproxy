@@ -1,5 +1,7 @@
 //! Shared RouteProxy listeners. A connection owns one immutable policy generation.
 mod cache;
+#[cfg(target_os = "android")]
+pub mod companion;
 mod dns;
 mod egress;
 mod http;

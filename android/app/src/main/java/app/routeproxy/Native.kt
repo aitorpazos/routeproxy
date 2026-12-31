@@ -14,6 +14,8 @@ internal object Native {
     }
 
     private external fun init(context: Context): String
+    external fun companionName(text: String): String
+    external fun externalNetwork(handle: Long)
     external fun validate(text: String): String
     external fun preview(text: String, host: String): String
     external fun peerId(directory: String): String
