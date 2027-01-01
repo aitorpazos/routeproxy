@@ -24,12 +24,15 @@ internal fun activeVpn(context: Context): Network? {
     val active = cm.activeNetwork ?: return null
     return active.takeIf { cm.getNetworkCapabilities(it)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) == true }
 }
-internal data class RoutingStatus(val title: String = "Stopped", val detail: String = "No routing session is active.", val active: Boolean = false)
+internal data class RoutingStatus(val title: String = "Stopped", val detail: String = "No routing session is active.", val active: Boolean = false, val alwaysOn: Boolean = false) {
+    val canStop get() = active && !alwaysOn && title != "Stopping"
+}
 
 internal const val START = "app.routeproxy.START"
 internal const val STOP = "app.routeproxy.STOP"
 private const val CHANNEL = "routing"
 private const val NOTIFICATION = 11
+private const val VPN_ERROR = 13
 
 internal fun routingActivity(context: Context): PendingIntent = PendingIntent.getActivity(
     context, 10, Intent(context, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
@@ -72,6 +75,10 @@ internal class RoutingSession(
     private var reconnecting = false
     private var networkRevision = 0L
     private var retry = false
+    private val retries = VpnRetries()
+    private val snapshot by lazy { VpnSnapshot(service) }
+    var vpnRequest: StartRequest? = null
+        private set
     private var closing = false
     @Volatile private var canceled = false
     // Only the worker accesses these. Retain the original VPN descriptor even if
@@ -79,6 +86,7 @@ internal class RoutingSession(
     private var tun: android.os.ParcelFileDescriptor? = null
     private var nativeStarted = false
     private val underlying = linkedMapOf<Network, LinkProperties>()
+    private val validated = mutableSetOf<Network>()
     // A VPN can appear as the default during setup. Never feed its virtual DNS
     // addresses back into the engine or select the VPN as its own upstream.
     private fun chooseUnderlying() {
@@ -92,8 +100,9 @@ internal class RoutingSession(
         latestNetwork = selected
         latestResolver = resolver
         networkRevision++
+        retries.reset()
         main.removeCallbacks(recover)
-        if (running) main.postDelayed(recover, 800)
+        if (running) main.postDelayed(recover, if (selected == null) 0L else 800L)
     }
     private var boundVpn: Network? = null
     private var companionName = ""
@@ -108,6 +117,7 @@ internal class RoutingSession(
     }
     private val callback = object : ConnectivityManager.NetworkCallback() {
         override fun onLost(network: Network) {
+            validated.remove(network)
             underlying.remove(network)
             chooseUnderlying()
         }
@@ -117,10 +127,38 @@ internal class RoutingSession(
         }
         override fun onCapabilitiesChanged(network: Network, caps: NetworkCapabilities) {
             if (network in underlying) chooseUnderlying()
+            // A captive portal can clear long after the retry budget expires,
+            // without a new network handle or a change to the DNS addresses.
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
+                validated.remove(network)
+            } else if (validated.add(network) && network == latestNetwork && !closing &&
+                vpnRequest != null && RoutingState.current.title == "Routing degraded") {
+                retries.reset()
+                main.removeCallbacks(recover)
+                main.postDelayed(recover, 800)
+            }
         }
     }
     private val recover = Runnable { reconnect() }
     private val tick = Runnable { refresh() }
+
+    fun vpnStart(command: VpnCommand): Int {
+        if (command == VpnCommand.STOP && RoutingState.session === this && managed()) return Service.START_STICKY
+        if (command == VpnCommand.STOP) {
+            if (RoutingState.pending?.mode == mode) RoutingState.pending = null
+            if (RoutingState.session === this) stop() else service.stopSelf()
+            return command.restart
+        }
+        if (closing || canceled) return Service.START_NOT_STICKY
+        if (RoutingState.session === this) return Service.START_STICKY
+        if (command == VpnCommand.REJECT || RoutingState.session != null) {
+            service.stopSelf()
+            return Service.START_NOT_STICKY
+        }
+        val request = if (command == VpnCommand.USER) checkNotNull(RoutingState.pending) else null
+        begin(request)
+        return if (closing) Service.START_NOT_STICKY else command.restart
+    }
 
     fun command(intent: Intent?) {
         if (intent?.action == STOP) {
@@ -133,24 +171,33 @@ internal class RoutingSession(
             service.stopSelf()
             return
         }
+        begin(request)
+    }
+
+    private fun begin(request: StartRequest?) {
         RoutingState.pending = null
         RoutingState.session = this
-        publish("Starting ${mode.label.lowercase()}", "Checking profile and opening listeners…")
         try {
             notifications.createNotificationChannel(NotificationChannel(CHANNEL, "Routing session", NotificationManager.IMPORTANCE_LOW))
             service.startForeground(NOTIFICATION, notification("Starting ${mode.label.lowercase()}"))
-            companionName = Native.requireSuccess(Native.companionName(request.text))
+            publish("Starting ${mode.label.lowercase()}", "Checking profile and opening listeners…")
+            if (mode == RoutingMode.VPN) notifications.cancel(VPN_ERROR)
+            else companionName = Native.requireSuccess(Native.companionName(checkNotNull(request).text))
             if (companionName.isNotEmpty()) {
-                val confirmed = request.confirmedVpn
-                if (confirmed == null || request.mode != RoutingMode.PROXY || activeVpn(service) != confirmed) {
+                val confirmed = request?.confirmedVpn
+                if (confirmed == null || mode != RoutingMode.PROXY || activeVpn(service) != confirmed) {
                     finish("The confirmed VPN is not active. Reconnect and retry."); return
                 }
                 boundVpn = confirmed
                 connectivity.registerDefaultNetworkCallback(vpnWatcher, main)
                 Native.externalNetwork(confirmed.networkHandle)
             }
-            latestNetwork = connectivity.activeNetwork
-            latestResolver = underlyingResolver(latestNetwork?.let { connectivity.getLinkProperties(it) })
+            // The initial default may itself be a VPN. For device routing, use
+            // only LinkProperties delivered by the NOT_VPN callback below.
+            if (mode == RoutingMode.PROXY) {
+                latestNetwork = connectivity.activeNetwork
+                latestResolver = underlyingResolver(latestNetwork?.let { connectivity.getLinkProperties(it) })
+            }
             val requestNetwork = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
@@ -161,18 +208,18 @@ internal class RoutingSession(
             finish("Could not start the foreground service. Open the app and try again.")
             return
         }
+        if (mode == RoutingMode.VPN) {
+            prepareVpn(request)
+            return
+        }
+        checkNotNull(request)
         val initialRevision = networkRevision
         val initialResolver = latestResolver
         worker.execute {
             val result = runCatching {
                 Native.initialize(service)
-                Native.requireSuccess(Native.start(request.text, Profile.dataDirectory(service), initialResolver, mode == RoutingMode.VPN))
+                Native.requireSuccess(Native.start(request.text, Profile.dataDirectory(service), initialResolver, false))
                 nativeStarted = true
-                if (!canceled && establish != null) {
-                    val descriptor = establish.invoke()
-                    tun = descriptor
-                    Native.requireSuccess(Native.attachTun(descriptor.fd, request.synthetic))
-                }
                 Native.requireSuccess(Native.status())
             }
             main.post {
@@ -189,17 +236,54 @@ internal class RoutingSession(
         }
     }
 
-    private fun notification(title: String): Notification {
+    private fun prepareVpn(user: StartRequest?) {
+        worker.execute {
+            val result = runCatching {
+                Native.initialize(service)
+                val request = user ?: runCatching { snapshot.load() }.getOrElse {
+                    throw NativeFailure("No usable saved VPN. Open RouteProxy, review the profile and start Device VPN.")
+                }
+                if (user != null) snapshot.validate(user)
+                check(!canceled)
+                // Capture before any PAC fetch or resolver lookup. Keep this fd
+                // open while offline, including failures before Native.start.
+                tun = checkNotNull(establish).invoke()
+                check(!canceled)
+                if (user != null) snapshot.save(user)
+                request
+            }
+            main.post {
+                if (closing) return@post
+                result.fold(onSuccess = {
+                    vpnRequest = it
+                    running = true
+                    reconnect()
+                }, onFailure = {
+                    finish(safeError(it, "Cannot prepare or save Device VPN. Review the profile and Android VPN settings."))
+                })
+            }
+        }
+    }
+
+    private fun managed() = (service as? android.net.VpnService)?.isAlwaysOn == true
+
+    private fun notification(title: String, alwaysOn: Boolean = managed()): Notification {
         val stop = PendingIntent.getService(service, 12,
             Intent(service, service.javaClass).setAction(STOP), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         return Notification.Builder(service, CHANNEL).setSmallIcon(R.drawable.ic_route).setContentTitle("RouteProxy · $title")
-            .setContentText(if (mode == RoutingMode.VPN) "Device traffic: TCP and routed DNS" else "Apps must explicitly use the local proxy")
+            .setContentText(if (mode == RoutingMode.VPN) "Device IP traffic and routed DNS · Tap for details" else "Apps must explicitly use the local proxy")
             .setContentIntent(routingActivity(service)).setOngoing(true).setOnlyAlertOnce(true)
-            .addAction(Notification.Action.Builder(null, "Stop", stop).build()).build()
+            .apply { if (!alwaysOn) addAction(Notification.Action.Builder(null, "Stop", stop).build()) }
+            .build()
     }
 
     private fun publish(title: String, detail: String) {
-        if (RoutingState.session === this) RoutingState.update(RoutingStatus(title, detail, true))
+        if (RoutingState.session !== this) return
+        val alwaysOn = managed()
+        if (mode == RoutingMode.VPN && (title != RoutingState.current.title || alwaysOn != RoutingState.current.alwaysOn)) {
+            runCatching { notifications.notify(NOTIFICATION, notification(title, alwaysOn)) }
+        }
+        RoutingState.update(RoutingStatus(title, detail, true, alwaysOn))
     }
 
     private fun refresh() {
@@ -218,23 +302,60 @@ internal class RoutingSession(
     fun reconnect() {
         if (!running || closing) return
         if (reconnecting) { retry = true; return }
+        main.removeCallbacks(recover)
         reconnecting = true
         retry = false
         main.removeCallbacks(tick)
         val revision = networkRevision
         val resolver = latestResolver
+        val vpn = vpnRequest
+        val offline = vpn != null && latestNetwork == null
         publish("Reconnecting", "Reopening transports on the current network. No policy fallback is enabled.")
         runCatching { reportUnderlying?.invoke(latestNetwork) }
         worker.execute {
-            val result = runCatching { Native.requireSuccess(Native.networkChanged(resolver)) }
+            val result = runCatching {
+                check(!canceled)
+                if (offline && nativeStarted) {
+                    // No usable upstream. Do not fetch PAC or rebuild listeners
+                    // with an empty resolver. Only Rust's duplicate fd closes.
+                    Native.requireSuccess(Native.stop())
+                    nativeStarted = false
+                } else if (nativeStarted) {
+                    Native.requireSuccess(Native.networkChanged(resolver))
+                } else if (vpn != null && !offline) {
+                    Native.requireSuccess(Native.start(vpn.text, Profile.dataDirectory(service), resolver, true))
+                    nativeStarted = true
+                    try {
+                        check(!canceled)
+                        Native.requireSuccess(Native.attachTun(checkNotNull(tun).fd, vpn.synthetic))
+                    } catch (e: Throwable) {
+                        Native.requireSuccess(Native.stop())
+                        nativeStarted = false
+                        throw e
+                    }
+                }
+                Unit
+            }
             main.post {
                 if (closing) return@post
                 reconnecting = false
-                if (retry || (revision != networkRevision && latestNetwork != null)) {
+                if (retry || revision != networkRevision) {
                     main.removeCallbacks(recover)
                     main.postDelayed(recover, 800)
+                    return@post
                 }
-                if (result.isFailure) publish("Routing degraded", safeError(result.exceptionOrNull(), "Could not reopen the transports."))
+                if (result.isFailure) {
+                    val reason = if (vpn != null && resolver.isEmpty()) "Check network access and configure explicit DNS for direct exits if system DNS is unavailable."
+                        else safeError(result.exceptionOrNull(), "Could not reopen the transports.")
+                    publish("Routing degraded", reason)
+                    if (vpn != null) retries.nextDelay(!offline)?.let { main.postDelayed(recover, it) }
+                    return@post
+                }
+                retries.reset()
+                if (offline) {
+                    publish("Waiting for network", "Device VPN is holding traffic. Routing resumes when a network is available.")
+                    return@post
+                }
                 refresh()
             }
         }
@@ -242,6 +363,7 @@ internal class RoutingSession(
 
     fun reload(text: String, done: (String) -> Unit) {
         if (!running || closing || reconnecting) { done("Wait for the routing session to be ready."); return }
+        val vpn = vpnRequest
         worker.execute {
             var applied = false
             val result = runCatching {
@@ -251,6 +373,11 @@ internal class RoutingSession(
                 }
                 Native.requireSuccess(Native.reload(text))
                 applied = true
+                if (vpn != null) {
+                    val next = StartRequest(mode, text, vpn.synthetic)
+                    main.post { if (!closing) vpnRequest = next }
+                    snapshot.save(next)
+                }
                 Profile.save(service, text)
             }
             val message = if (result.isSuccess) "Profile applied and saved. Existing connections keep their previous route."
@@ -259,8 +386,16 @@ internal class RoutingSession(
         }
     }
 
-    fun stop() = finish(null)
-    fun revoke() { main.post { finish("Android revoked VPN consent.") } }
+    fun stop() {
+        if (!managed()) finish(null)
+    }
+    fun revoke() {
+        canceled = true
+        main.post {
+            if (RoutingState.session === this) finish("Android revoked VPN consent.")
+            else service.stopSelf()
+        }
+    }
     fun destroy() {
         if (RoutingState.session === this) finish("The routing service closed.")
         else if (!closing) worker.shutdown()
@@ -290,6 +425,12 @@ internal class RoutingSession(
                     RoutingState.update(RoutingStatus(if (message == null) "Stopped" else "Routing stopped", message ?: "No routing session is active."))
                 }
                 service.stopForeground(Service.STOP_FOREGROUND_REMOVE)
+                if (mode == RoutingMode.VPN && message != null) runCatching {
+                    notifications.notify(VPN_ERROR, Notification.Builder(service, CHANNEL)
+                        .setSmallIcon(R.drawable.ic_route).setContentTitle("RouteProxy · VPN not connected")
+                        .setContentText("Open RouteProxy to check the profile and Android VPN settings.")
+                        .setContentIntent(routingActivity(service)).setAutoCancel(true).build())
+                }
                 service.stopSelf()
             }
         }

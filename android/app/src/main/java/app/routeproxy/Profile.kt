@@ -10,7 +10,7 @@ import java.nio.ByteBuffer
 import java.nio.charset.CodingErrorAction
 
 internal object Profile {
-    private const val LIMIT = 256 * 1024
+    const val LIMIT = 256 * 1024
     val DEFAULT = """
         version = 1
         default = "local"

@@ -14,6 +14,7 @@ import android.graphics.drawable.GradientDrawable
 import android.net.VpnService
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
 import android.text.InputFilter
 import android.text.InputType
 import android.view.Gravity
@@ -52,6 +53,7 @@ class MainActivity : Activity() {
     private lateinit var host: EditText
     private lateinit var start: Button
     private lateinit var stop: Button
+    private lateinit var restore: Button
     private lateinit var reconnect: Button
     private lateinit var apply: Button
     private var guidedProvider: Provider? = null
@@ -99,6 +101,23 @@ class MainActivity : Activity() {
         stop = button(actions, "Stop") { RoutingState.session?.stop() }
         reconnect = button(state, "Retry network") { RoutingState.session?.reconnect() }
 
+        restore = button(state, "Restore saved Device VPN") {
+            backgroundWork("No valid restart profile. Start Device VPN first.", {
+                VpnSnapshot(this).load()
+            }) { saved ->
+                if (RoutingState.session != null || RoutingState.pending != null) return@backgroundWork
+                AlertDialog.Builder(this).setTitle("Load last Device VPN profile?")
+                    .setMessage("Replace the editor contents and DNS mode with the last VPN settings. Review them and tap Start to reconnect.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Load") { _, _ ->
+                        if (RoutingState.session == null && RoutingState.pending == null) {
+                            editor.setText(saved.text)
+                            vpnMode.isChecked = true
+                            if (saved.synthetic) virtualDns.isChecked = true else realDns.isChecked = true
+                        }
+                    }.show()
+            }
+        }
+
         val setup = card("Guided setup")
         setup.addView(label("Add Tor, a private network or a WireGuard provider without writing TOML.", 14, muted))
         button(setup, "Choose a provider", accent = true) { providers() }
@@ -121,6 +140,18 @@ class MainActivity : Activity() {
         realDns.isChecked = savedInstanceState?.getBoolean("real") == true
         if (!realDns.isChecked) virtualDns.isChecked = true
         mode.addView(dnsModes)
+        button(mode, "Always-on VPN setup") {
+            AlertDialog.Builder(this).setTitle("Android Always-on VPN")
+                .setMessage("1. Review your profile, choose Device VPN and a DNS mode, then tap Start. Approve Android’s VPN request and check that routing works.\n\n" +
+                    "2. In Android VPN settings, tap the gear next to RouteProxy and select Always-on VPN. Android can restore the VPN after unlock. Disable Always-on in Settings before stopping. After a crash, check the VPN indicator and reconnect if missing.\n\n" +
+                    "Start and Apply in Device VPN update the private restart profile. Save alone and Explicit proxy do not.\n\n" +
+                    "Always-on is not a kill switch. Android’s separate Block connections without VPN (lockdown) is incompatible with RouteProxy’s own network access. If lockdown is required, use a compatible VPN.")
+                .setNegativeButton("Close", null)
+                .setPositiveButton("Android VPN settings") { _, _ ->
+                    try { startActivity(Intent(Settings.ACTION_VPN_SETTINGS)) }
+                    catch (_: Exception) { note("Open Android Settings and search for VPN.") }
+                }.show()
+        }
         modes.setOnCheckedChangeListener { _, _ -> explainMode() }
         explainMode()
         message = label("", 15, primary).apply { accessibilityLiveRegion = View.ACCESSIBILITY_LIVE_REGION_POLITE }
@@ -158,7 +189,14 @@ class MainActivity : Activity() {
         button(config, "Import WireGuard .conf") { openDocument(104, ::wireGuardNote) }
         config.addView(wireGuardMessage)
         apply = button(config, "Apply to live session") {
-            RoutingState.session?.reload(editor.text.toString()) { if (!isDestroyed) note(it) }
+            val session = RoutingState.session ?: return@button
+            val text = editor.text.toString()
+            val applyProfile = { session.reload(text) { if (!isDestroyed) note(it) } }
+            if (session.vpnRequest != null) {
+                AlertDialog.Builder(this).setTitle("Update Device VPN?")
+                    .setMessage("Replace the live and Always-on profiles with the editor contents? The running DNS mode stays the same.")
+                    .setNegativeButton("Cancel", null).setPositiveButton("Apply") { _, _ -> applyProfile() }.show()
+            } else applyProfile()
         }
 
         val route = card("Route preview")
@@ -183,7 +221,9 @@ class MainActivity : Activity() {
         val pairing = row(pair)
         button(pairing, "My Iroh ID") { showPeer() }
         button(pairing, "Pair an exit") { pairExit() }
-        editor.setText(runCatching { Profile.load(this) }.getOrElse { note("Saved profile could not be opened."); Profile.DEFAULT })
+        val active = RoutingState.session?.vpnRequest
+        editor.setText(active?.text ?: runCatching { Profile.load(this) }.getOrElse { note("Saved profile could not be opened."); "" })
+        if (active != null) note("Showing the current Device VPN profile. Save separately to use it as the editor default.")
         screen.requestFocus()
     }
 
@@ -210,11 +250,17 @@ class MainActivity : Activity() {
     }
 
     private fun renderState(state: RoutingStatus) {
-        status.text = state.title
+        RoutingState.session?.vpnRequest?.let {
+            vpnMode.isChecked = true
+            if (it.synthetic) virtualDns.isChecked = true else realDns.isChecked = true
+        }
+        status.text = if (state.alwaysOn) "${state.title} · Always-on" else state.title
         statusDetail.text = state.detail
         val busy = state.active || RoutingState.pending != null || vpnConsentRequest != null
         start.isEnabled = !busy
-        stop.isEnabled = state.active && state.title != "Stopping"
+        restore.visibility = if (!busy && VpnSnapshot(this).exists()) View.VISIBLE else View.GONE
+        stop.isEnabled = state.canStop
+        stop.visibility = if (state.alwaysOn) View.GONE else View.VISIBLE
         reconnect.visibility = if (state.title == "Routing degraded") View.VISIBLE else View.GONE
         apply.isEnabled = state.title.endsWith(" running")
         listOf(proxyMode, vpnMode, realDns, virtualDns).forEach { it.isEnabled = !busy }
@@ -223,7 +269,7 @@ class MainActivity : Activity() {
     private fun explainMode() {
         dnsModes.visibility = if (vpnMode.isChecked) View.VISIBLE else View.GONE
         modeDetail.text = if (vpnMode.isChecked) {
-            "Requires Android consent. Routes TCP and system DNS for other apps. Other UDP is blocked, including QUIC. For split DNS, turn off strict Private DNS and app-specific secure DNS."
+            "Requires Android consent. Routes TCP and system DNS for other apps. UDP uses direct, WireGuard or UDP-capable SOCKS5 exits. Other IP protocols require WireGuard, except direct ping where permitted. Unsupported routes are blocked, never switched to direct. Resolver ports 53 and 853 are protected; app-specific encrypted DNS may bypass split DNS.\n\nStart remembers this profile and DNS mode privately for VPN restarts."
         } else {
             "Configure an app to use HTTP, SOCKS5 (remote DNS) or the PAC URL shown when running. The rest of the phone is unchanged. Loopback listeners are not app-private."
         }
@@ -273,7 +319,8 @@ class MainActivity : Activity() {
         try {
             val target = if (request.mode == RoutingMode.VPN) ProxyVpnService::class.java else ProxyService::class.java
             startForegroundService(Intent(this, target).setAction(START))
-            note("Starting with the current editor contents. Use Save to keep them for next time.")
+            note(if (request.mode == RoutingMode.VPN) "Starting Device VPN with this profile and DNS mode. Save separately to set the editor default."
+                else "Starting with the current editor contents. Use Save to keep them for next time.")
             if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
                 && !getPreferences(MODE_PRIVATE).getBoolean("notification-prompted", false)) {
                 getPreferences(MODE_PRIVATE).edit().putBoolean("notification-prompted", true).apply()

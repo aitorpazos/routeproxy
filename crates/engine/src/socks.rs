@@ -10,6 +10,7 @@ use tokio::{
     net::TcpStream,
     time::timeout,
 };
+pub use udp::VpnDatagram;
 
 async fn field(r: &mut (impl AsyncRead + Unpin)) -> Result<Vec<u8>> {
     let mut b = vec![0; r.read_u8().await? as usize];

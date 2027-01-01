@@ -32,7 +32,7 @@ impl Snapshot {
             .get(&e.name)
             .context("unknown WireGuard exit")
     }
-    async fn tunnel(&self, e: &Exit, target: SocketAddr) -> Result<&Tunnel> {
+    pub(super) async fn tunnel(&self, e: &Exit, target: SocketAddr) -> Result<&Tunnel> {
         let c = self.wg_config(e)?;
         ensure!(c.allows(target.ip()), "target outside WireGuard policy");
         let cell = self.tunnels.0.get(&e.name).context("missing tunnel")?;

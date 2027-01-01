@@ -1,7 +1,10 @@
 //! In-process WireGuard transport with a private IP stack per exit.
 
 mod device;
+mod raw;
 mod stream;
+
+pub use raw::RawFlow;
 
 use anyhow::{Result, bail, ensure};
 use boringtun::noise::{Tunn, TunnResult};
@@ -32,6 +35,8 @@ pub struct Config {
 /// Owns the UDP endpoint and reactors. Dropping this handle closes all its flows.
 pub struct Tunnel {
     nets: Vec<(IpAddr, Net)>,
+    outgoing: mpsc::Sender<Vec<u8>>,
+    raw: raw::Routes,
     allowed: Arc<[IpNet]>,
     mtu: usize,
     task: tokio::task::JoinHandle<()>,
@@ -104,10 +109,12 @@ impl Tunnel {
             None,
         );
         let allowed: Arc<[IpNet]> = config.allowed_ips.into();
+        let raw = raw::Routes::default();
         let driver = Driver {
             socket,
             peer,
             incoming,
+            raw: raw.clone(),
             allowed: allowed.clone(),
             mtu,
         };
@@ -119,6 +126,8 @@ impl Tunnel {
         });
         Ok(Self {
             nets,
+            outgoing: tx,
+            raw,
             allowed,
             mtu,
             task,
@@ -211,6 +220,7 @@ struct Driver {
     socket: UdpSocket,
     peer: Tunn,
     incoming: Vec<(IpAddr, mpsc::Sender<Vec<u8>>)>,
+    raw: raw::Routes,
     allowed: Arc<[IpNet]>,
     mtu: usize,
 }
@@ -220,9 +230,12 @@ impl Driver {
         if packet.len() > self.mtu || !permits(&self.allowed, source) {
             return;
         }
-        if let Some(dst) = Tunn::dst_address(packet)
-            && let Some((_, tx)) = self.incoming.iter().find(|(ip, _)| *ip == dst)
-        {
+        let Some((ip, payload)) = raw::parse(packet, source) else {
+            return;
+        };
+        if !matches!(ip.protocol, 6 | 17) {
+            self.raw.deliver(ip, payload);
+        } else if let Some((_, tx)) = self.incoming.iter().find(|(addr, _)| *addr == ip.local) {
             // Drop on congestion rather than blocking the peer's timers or TX.
             let _ = tx.try_send(packet.to_vec());
         }

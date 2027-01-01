@@ -36,7 +36,11 @@ const TCP_IDLE_TIMEOUT: Duration = Duration::from_secs(300);
 const DNS4: Ipv4Addr = Ipv4Addr::new(10, 87, 0, 1);
 const DNS6: Ipv6Addr = Ipv6Addr::new(0xfd96, 0x7270, 0x6f75, 0x7464, 0, 0, 0, 1);
 
-struct PacketFd(AsyncFd<File>);
+mod packets;
+struct PacketFd(
+    AsyncFd<File>,
+    Option<tokio::sync::mpsc::Sender<packets::Packet>>,
+);
 
 impl PacketFd {
     fn duplicate(fd: RawFd) -> io::Result<Self> {
@@ -55,7 +59,7 @@ impl PacketFd {
             return Err(io::Error::last_os_error());
         }
         // SAFETY: File owns the duplicate until AsyncFd drops it. Its descriptor is never replaced or closed independently.
-        Ok(Self(unsafe { AsyncFd::register(file) }?))
+        Ok(Self(unsafe { AsyncFd::register(file) }?, None))
     }
 }
 
@@ -68,7 +72,16 @@ impl AsyncRead for PacketFd {
         loop {
             let mut ready = ready!(self.0.poll_read_ready(cx))?;
             if let Ok(result) = ready.try_io(|fd| fd.get_ref().read(buf.initialize_unfilled())) {
-                buf.advance(result?);
+                let n = result?;
+                if n > 0
+                    && let Some(sender) = &self.1
+                    && packets::intercept(&buf.initialize_unfilled()[..n], sender)
+                {
+                    // Yield to timers and other sockets even if TUN is continuously readable.
+                    cx.waker().wake_by_ref();
+                    return Poll::Pending;
+                }
+                buf.advance(n);
                 return Poll::Ready(Ok(()));
             }
         }
@@ -108,6 +121,8 @@ impl AsyncWrite for PacketFd {
 #[derive(Default)]
 struct Counters {
     tcp: AtomicU64,
+    udp: AtomicU64,
+    ip: AtomicU64,
     dns: AtomicU64,
     blocked: AtomicU64,
 }
@@ -135,7 +150,10 @@ impl Tunnel {
         synthetic: bool,
         auth: Option<SocksAuth>,
     ) -> Result<Self> {
-        let device = PacketFd::duplicate(fd)?;
+        let mut device = PacketFd::duplicate(fd)?;
+        let writer = PacketFd::duplicate(fd)?;
+        let (raw, packets) = tokio::sync::mpsc::channel(64);
+        device.1 = Some(raw);
         let mut config = IpStackConfig::default();
         config
             .mtu(MTU as u16)?
@@ -150,6 +168,7 @@ impl Tunnel {
         let ready = Arc::new(RwLock::new(true));
         let task = tokio::spawn(run(
             IpStack::new(config, device),
+            (writer, packets),
             socks,
             dns,
             map,
@@ -180,7 +199,7 @@ impl Tunnel {
 
     pub fn summary(&self) -> String {
         format!(
-            "\n\nVPN DNS: {}\nTCP connections: {} · DNS queries: {}\nBlocked flows: {}",
+            "\n\nVPN DNS: {}\nTCP connections: {} · DNS queries: {}\nUDP flows: {} · Other IP flows: {}\nBlocked flows: {}",
             if self.synthetic {
                 "Virtual addresses"
             } else {
@@ -188,6 +207,8 @@ impl Tunnel {
             },
             self.counters.tcp.load(Relaxed),
             self.counters.dns.load(Relaxed),
+            self.counters.udp.load(Relaxed),
+            self.counters.ip.load(Relaxed),
             self.counters.blocked.load(Relaxed)
         )
     }
@@ -214,6 +235,7 @@ fn virtual_dns(addr: SocketAddr) -> bool {
 
 async fn run(
     mut stack: IpStack,
+    (writer, mut packets): (PacketFd, tokio::sync::mpsc::Receiver<packets::Packet>),
     socks: SocketAddr,
     resolver: SocketAddr,
     map: dns::SharedMap,
@@ -222,10 +244,15 @@ async fn run(
     ready: Arc<RwLock<bool>>,
 ) {
     let mut flows = JoinSet::new();
+    let mut raw = packets::Dispatch::new(writer);
     loop {
         let stream = tokio::select! {
             result = stack.accept() => match result { Ok(stream) => stream, Err(_) => break },
             _ = flows.join_next(), if !flows.is_empty() => continue,
+            Some(packet)=packets.recv()=>{
+                if !raw.push(packet,&mut flows,&map,&counters){counters.blocked.fetch_add(1,Relaxed);}
+                continue;
+            }
         };
         if flows.len() >= MAX_FLOWS {
             counters.blocked.fetch_add(1, Relaxed);
@@ -256,6 +283,13 @@ async fn run(
                     }
                 });
             }
+            IpStackStream::Udp(stream) => {
+                flows.spawn(async move {
+                    if packets::udp(stream, map, &count).await.is_err() {
+                        count.blocked.fetch_add(1, Relaxed);
+                    }
+                });
+            }
             IpStackStream::Tcp(mut stream) => {
                 let dest = stream.peer_addr();
                 let auth = auth.clone();
@@ -278,7 +312,7 @@ async fn run(
                 });
             }
             _ => {
-                // No UDP direct path. QUIC, external UDP DNS and unsupported transports are dropped.
+                // Malformed network packets and unsupported encapsulation are never bypassed.
                 counters.blocked.fetch_add(1, Relaxed);
             }
         }

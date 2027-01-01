@@ -6,7 +6,10 @@ mod dns;
 mod egress;
 mod http;
 mod socks;
+mod vpn;
 mod wireguard;
+pub use socks::VpnDatagram;
+pub use vpn::{IpFlow, VpnRouter};
 
 use anyhow::{Context, Result, ensure};
 pub use peer::peer_id;
